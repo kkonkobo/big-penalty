@@ -29,7 +29,7 @@ from jobhunt.portal.server import admin, ops
 
 from apply_service_fakes import FakePool
 from portal_e2e_helpers import Kill, LiveServer, Mac, Seeker, Setup
-from portal_fakes import app_dir, fixture_ats, journal, make_outstanding, make_run, make_sent, master, new_app, set_pdf  # noqa: F401
+from portal_fakes import app_dir, fixture_ats, journal, make_outstanding, make_run, make_sent, master, new_app, pin_clock, set_pdf  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("fixture_ats")
 
@@ -1300,7 +1300,7 @@ def test_19_review_approved_intent_executes_on_the_next_pass(profile, master, li
     w = _setup(live, profile, master, review=True)
     mac, pid, seeker = w.mac, w.profile_id, w.seeker
     # (the review is applied on the real clock, and an agreement lasts a week: the clock is the simulated Mac's here)
-    monkeypatch.setattr(db, "now", lambda: mac.now)
+    pin_clock(monkeypatch, lambda: mac.now)
     (app,), (g,) = two_apps(w, profile, master, tmp_path, 1)
     e_int = seeker.request(g).event_ids[0]
     mac.sync_one(pid)
