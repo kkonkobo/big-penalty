@@ -15,7 +15,7 @@ from jobhunt.portal import apply_events, executor, manage, protocol, sync
 from jobhunt.portal.journal import pass_lock
 from jobhunt.portal.snapshot import stored_answer
 
-from portal_fakes import NOW, Portal, fixture_ats, journal, make_run, master, new_app, paired, portal, server  # noqa: F401
+from portal_fakes import NOW, Portal, fixture_ats, journal, make_run, master, new_app, paired, pin_clock, portal, server  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("fixture_ats")
 
@@ -441,7 +441,7 @@ def engine(fixture_ats):
 
 async def test_send_intent_end_to_end(portal, profile, master, tmp_path, engine, monkeypatch):
     # (the agreement is claimed on the real clock, and an agreement lasts a week: the clock is the fixture's here)
-    monkeypatch.setattr(db, "now", lambda: NOW + timedelta(minutes=5))
+    pin_clock(monkeypatch, lambda: NOW + timedelta(minutes=5))
     job, app = new_app(profile, master, tmp_path, 1)
     await sync.async_sync_all(journal=portal.journal, client=portal.client, now=NOW)
     g = srv(portal).snapshot.awaiting[0].grant
