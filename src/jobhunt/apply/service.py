@@ -659,7 +659,20 @@ async def _drive_generic(app, job, run_, *, trigger, pool, planner, llm, verifie
             return None
         return await ensure_letter(cvstore.get_application(app.id) or app, job, master, llm.get())
 
-    mail_flow = mail.BrowserVerification(verify_mail, follow_mail) if mail.provider(email) and (
+    async def show_mail(tab, link, still_current):
+        """The page of a mailed link that confirms the application, shown in the application's own window (the link must
+        point at the site the application was made on; the page is followed like any other of that site)."""
+        if not mail.same_recipient(audience.recipient_url, link) or await still_current():
+            return False
+        await guard.navigate(tab, link, lambda current, url: pool.goto(current, url, challenge_timeout_s=0))
+        if guard.refused or tab.is_closed():
+            return False
+        diagnostics.email = 'email_link_used'
+        audience.document = clean_url(tab.url, navigation=True)
+        await audience.bind_document(tab)
+        return True
+
+    mail_flow = mail.BrowserVerification(verify_mail, follow_mail, show_mail) if mail.provider(email) and (
         not browser_adapter or match.adapter.boundaries.get('account_creation') == 'auto') else None
 
     def refresh_accounts(target):

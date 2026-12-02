@@ -82,6 +82,13 @@ CONFIRM_RE = re.compile(
 # (folded text) the posting's page tells the signed-in candidate that the application is already there
 ALREADY_APPLIED_RE = re.compile(
     r"vous avez deja (?:postule|candidate)|deja postule a (?:cette|l')|you(?: have|'ve)? already applied|already applied (?:to|for) this")
+# (folded text) after the send: the site says the application is only complete once a mailed link is followed
+MAIL_CONFIRM_RE = re.compile(
+    r"\b(?:lien|link)\b[^.!?]{0,80}\b(?:e-?mail|courriel|mail)\b[^.!?]{0,80}\b(?:completer|finaliser|confirmer|valider|complete|"
+    r"finali[sz]e|confirm)\b[^.!?]{0,40}\b(?:candidature|application)\b|\b(?:completer|finaliser|confirmer|complete|finali[sz]e|confirm)"
+    r"\b[^.!?]{0,40}\b(?:candidature|application)\b[^.!?]{0,100}\b(?:lien|link)\b")
+# (folded label) the one way on of a confirmation page that did not move on by itself
+CONFIRM_BUTTON_RE = re.compile(r"(?:continuer|continue|confirmer|confirm|valider|poursuivre|weiter)\b")
 # (folded text) the site says it mails a link that signs the visitor in
 MAIL_SIGN_IN_RE = re.compile(
     r"(?:recevrez|avons envoye|venons de vous envoyer|vous a ete envoye|will receive|have sent|just sent|we sent|sent you)[^.!?]{0,80}"
@@ -839,6 +846,7 @@ class _Run:
         self.back_to_posting = False         # trusting mode: returned to the posting after a login that led elsewhere
         self.email_login_tried = False       # trusting mode: at most one sign-in fallback from email verification
         self.mail_sign_in_tried = False      # trusting mode: at most one sign-in through a mailed link (passwordless sites)
+        self.mail_confirm_tried = False      # trusting mode: at most one application confirmed through a mailed link
         self.rejected_submits = 0            # trusting mode: final clicks the page's own validation refused
         self.sent_url = ""                   # page URL of the last final click
         self.sent_empty: set[tuple[str, str]] = set()  # trusting mode: required fields left empty at the last guarded click
@@ -2670,6 +2678,12 @@ class _Run:
                         # form there (an invitation to create an account): that form is not the one that was sent.
                         trace.receipt_kind, trace.receipt_reason = "first_party_confirmation", "confirmation_text"
                         return self._end("submitted", "Candidature envoyée.")
+                    if (gone and not self.mail_confirm_tried and self.email_verification is not None
+                            and getattr(self.email_verification, "show", None) is not None and await self._says(MAIL_CONFIRM_RE)):
+                        self.mail_confirm_tried = True
+                        if await self._confirm_by_mail(log):
+                            trace.receipt_kind, trace.receipt_reason = "first_party_confirmation", "confirmation_text"
+                            return self._end("submitted", "Candidature envoyée.")
                     if (not gone and self._form_mostly_gone(snap) and not any(f.error for f in snap.fields)
                             and not await self._banner_error() and await self._page_says_received()):
                         # Same address, the application's fields and its send button are gone and the page says the
@@ -3047,6 +3061,45 @@ class _Run:
                 text = await fr.evaluate("() => (document.body && document.body.innerText || '').slice(0, 60000)")
                 if isinstance(text, str) and wording.search(fold(text)):
                     return True
+        return False
+
+    async def _confirm_by_mail(self, log: StepLog) -> bool:
+        """The site holds the application until a mailed link is followed ("click the link in the e-mail to complete your
+        application"): the link is read from the mailbox and its page shown in this window, where the site completes the
+        application - by itself, or through the one "continue" button of that page. True once the page says the
+        application was received."""
+        async def still_current():
+            if self.page.is_closed() or (self.before_submit is not None and await self.before_submit()):
+                return ['Confirmation interrompue.']
+            return []
+
+        try:
+            verification, code = await self.email_verification.poll()
+            if code:
+                self.diagnostics.email = code
+            if not verification or verification.kind != 'link' or await still_current():
+                return False
+            self.secrets.add(verification.value)
+            if not await self.email_verification.visit(self.page, verification.value, still_current):
+                return False
+        except Exception:
+            return False
+        self.diagnostics.email = 'email_link_used'
+        log.note += "; candidature à confirmer par e-mail : lien suivi"
+        loop = asyncio.get_running_loop()
+        deadline, pressed = loop.time() + TRUSTING_OBSERVE_S, False
+        while loop.time() < deadline:
+            await asyncio.sleep(OBSERVE_POLL_S)
+            with contextlib.suppress(Exception):
+                if await self._page_says_received():
+                    return True
+                if not pressed and loop.time() > deadline - TRUSTING_OBSERVE_S * 0.75:
+                    # (the page did not move on by itself: its one "continue" button, when it has nothing to fill)
+                    snap, resolve = await self._snapshot()
+                    buttons = [f for f in snap.fields if f.kind in ("button", "link") and CONFIRM_BUTTON_RE.match(fold(_label(f)).strip())]
+                    if len(buttons) == 1 and not any(f.kind in FILLABLE or f.kind == "file" for f in snap.fields):
+                        pressed = True
+                        await (await self._el(resolve, buttons[0].ref)).click(timeout=ACTION_TIMEOUT_MS)
         return False
 
     async def _mail_sign_in(self) -> bool:

@@ -565,9 +565,15 @@ async def open_link(context, bound_url, link, recheck):
 class BrowserVerification:
     lookup: Callable[[], Awaitable[tuple[Verification | None, str | None]]]
     follow: Callable[..., Awaitable[bool]]
+    # (optional) show the link's own page in the application's window, scripts on: what a link that CONFIRMS an
+    # application needs (its page completes the application itself)
+    show: Callable[..., Awaitable[bool]] | None = None
 
     async def poll(self, *, sign_in=False):
         return await (self.lookup(sign_in=True) if sign_in else self.lookup())
 
     async def open(self, page, link, recheck):
         return await self.follow(page, link, recheck)
+
+    async def visit(self, page, link, recheck):
+        return bool(self.show is not None and await self.show(page, link, recheck))
