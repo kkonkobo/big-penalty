@@ -32,6 +32,21 @@ PAIRING_CODE = "pairing-code-for-tests-0123456789abcdef"
 _EVENT = TypeAdapter(protocol.Event)
 
 
+def pin_clock(monkeypatch, clock):
+    """One clock for a test that dates its records on the fixture's day: the stored dates (`db.now`) AND the age of a
+    posting (`freshness` reads the wall clock). Without the second, a posting first seen on the fixture's day is "older
+    than the limit" as soon as the real calendar is two weeks past it, and nothing is offered for sending."""
+    from jobhunt import db, freshness
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock()
+
+    monkeypatch.setattr(db, "now", clock)
+    monkeypatch.setattr(freshness, "datetime", Clock)
+
+
 class FixtureATS:
     name = "fixture-ats"
     capability = "unattended"
