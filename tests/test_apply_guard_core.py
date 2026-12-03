@@ -837,3 +837,41 @@ async def test_an_application_the_site_completes_through_a_mailed_link_is_confir
     assert result.status == "submitted", (result.status, result.message)
     assert asked == [(False, False)] and paths(core, "/site") == ["/site/jobs/100/apply", "/site/jobs/100/confirm"]
     assert store.outstanding_attempt(app.id) is None
+
+
+async def test_a_page_read_between_two_steps_is_read_again_not_taken_for_a_question(core, profile, tmp_path, fast, monkeypatch):
+    """A wizard on one address: after "Suivant" the button goes at once while the old fields stay until the next step has
+    loaded. Read at that moment, the page holds no way on and the plan can only name the missing button. That is a page
+    between two steps: it is read again after a pause and the next step is filled and sent. The run used to stop there
+    with "informations requises" for a button nobody can answer."""
+    from jobhunt.apply import engine
+    from jobhunt.apply.types import Question
+
+    monkeypatch.setattr(engine, "TRANSIT_WAIT_S", 2.0, raising=False)
+    core.html["/site/jobs/100"] = """<title>Candidature</title><main><h1>Mes informations</h1><div id="step">
+      <label for="name">Prénom</label><input id="name" name="first_name"><label for="cv">CV</label><input id="cv" type="file" name="cv">
+      <button type="button" id="next">Suivant</button></div></main><script>
+      document.getElementById('next').onclick = (event) => { event.target.remove(); setTimeout(() => {
+        document.querySelector('h1').textContent = 'Mon expérience';
+        document.getElementById('step').innerHTML = '<form action="/jobs/100/apply" method="post">'
+          + '<label for="school">Établissement *</label><input id="school" name="school" required><button>Envoyer</button></form>';
+      }, 3000); };</script>"""
+    seen = []
+
+    def plan(snapshot):
+        labels = {field.label for field in snapshot.fields}
+        if "CV" in labels and "Suivant" in labels:
+            seen.append("first")
+            return StepPlan(page_kind="form", actions=[act(snapshot, "Prénom", "fill", "first_name"), act(snapshot, "CV", "upload_cv", kind="file"),
+                                                       act(snapshot, "Suivant", "click", role="next")])
+        if "CV" in labels:
+            seen.append("between")
+            return StepPlan(page_kind="form", unknown=[Question(label="Suivant", kind="button", required=True)])
+        seen.append("second")
+        return StepPlan(page_kind="form", actions=[act(snapshot, "Établissement", "fill", "first_name"),
+                                                   act(snapshot, "Envoyer", "click", role="submit")])
+
+    _, app = approved(profile, tmp_path, f"{CAREERS}/jobs/100")
+    result = await service.run(app.id, mode="submit", trigger="user", headless=True, planner=ScriptedPlanner(plan))
+    assert result.status == "submitted", (result.status, result.message, seen)
+    assert "between" in seen and seen[-1] == "second" and paths(core, "/site") == ["/site/jobs/100/apply"]
