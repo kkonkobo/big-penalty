@@ -411,7 +411,12 @@ def _lookup(address, password, bound_url, started, examined, links_only, sign_in
 # ---------------------------------------------------------------- receipt of an application, by mail
 _RECEIPT = re.compile(r'candidature|application|applying|applied|postul|bewerbung|candidatura|solicitud', re.I)
 _NOT_RECEIPT = re.compile(r'incompl|inachev|ach[eè]vement|finali[sz]|complete your|terminer votre|v[ée]rifi|verif|password|'
-                          r'mot de passe|r[ée]initialis|reset|activ|rappel|reminder|brouillon|draft|bloqu|blocked', re.I)
+                          r'mot de passe|r[ée]initialis|reset|activ|rappel|reminder|brouillon|draft|bloqu|blocked|'
+                          r'confirme[zr] (?:votre|ton|ta)|valide[zr] (?:votre|ton|ta)|confirm your|please confirm', re.I)
+# (body) the mail ASKS for a step that completes the application: it is the opposite of a receipt
+_ASKS_A_STEP = re.compile(r'(?:afin de|pour) (?:finaliser|valider|confirmer|compl[ée]ter) votre candidature|valider votre adresse|'
+                          r'confirmer votre adresse|to (?:complete|finali[sz]e|confirm|validate) your application|'
+                          r'(?:confirm|verify|validate) your e-?mail', re.I)
 _TITLE_NOISE = frozenset('stage stagiaire alternance alternant alternante internship intern apprentissage apprenti ingenieur '
                          'ingenieure engineer avec pour dans chez'.split())
 
@@ -471,6 +476,8 @@ def _receipt_lookup(address, password, bound_url, since, title):
                 text = re.sub(r'<[^>]+>', ' ', body.get_content()) if body is not None else ''
             except Exception:
                 text = ''
+            if _ASKS_A_STEP.search(text[:3000]):
+                continue
             if _RECEIPT.search(subject + ' ' + text[:3000]) and names_posting(subject + ' ' + text, title):
                 return True
     return False

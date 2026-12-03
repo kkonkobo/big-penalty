@@ -272,6 +272,10 @@ TITLE = 'Stage - Ingénieur conception de cartes électroniques embarquées F/H'
     ('rh@employer.test', f'Votre candidature - {TITLE}', 'Bien reçue.', -20, False),                           # older than the send
     ('rh@employer.test', f'Finalisez votre candidature - {TITLE}', 'Votre candidature est incomplète.', 1, False),
     ('news@unrelated.test', f'Votre candidature - {TITLE}', 'Bien reçue.', 1, False),
+    # (the mail that ASKS to confirm the application is the opposite of a receipt; a "confirmation" is one)
+    ('rh@employer.test', f'Confirmez votre candidature pour {TITLE}', 'Afin de finaliser votre candidature, cliquez ci-dessous.', 1, False),
+    ('rh@employer.test', f'Votre candidature - {TITLE}', 'Afin de finaliser votre candidature, vous devez valider votre adresse e-mail.', 1, False),
+    ('rh@employer.test', f'Confirmation de votre candidature - {TITLE}', 'Nous avons bien reçu votre candidature.', 1, True),
 ])
 def test_a_receipt_mail_since_the_send_that_names_the_posting_confirms_it(monkeypatch, sender, subject, body, minutes, found):
     """What a person checking the mailbox would conclude: a mail from the employer or its platform, received since the send
