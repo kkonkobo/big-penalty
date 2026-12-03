@@ -129,7 +129,8 @@ _NOT_BLOCKER = re.compile(r"\b(?:apply|postul\w*|candidat\w*|bewerb\w*|submit|en
 _CLOSE = re.compile(r"^(?:[x×✕✖✗]|close|fermer|dismiss|no thanks|non merci|not now|plus tard|later|cancel|annuler|skip|passer|"
                     r"continuer sans accepter|got it|ok|compris|j['’]ai compris)\b|\b(?:close|fermer|dismiss|schlie[sß]en)\b|\bclose\b", re.I)
 _REJECT = re.compile(r"\b(?:refuser|reject|decline|deny|refuse|necessary only|only necessary|nur notwendige|ablehnen|"
-                     r"continuer sans accepter|tout refuser|essential only|strictly necessary)\b", re.I)
+                     r"continuer sans accepter|tout refuser|essential only|strictly necessary|necessary cookies|essential cookies|"
+                     r"cookies (?:strictement )?n[ée]cessaires|continue without accepting|nur (?:notwendige|erforderliche|essenzielle) cookies)\b", re.I)
 _ACCEPT = re.compile(r"\b(?:accept\w*|agree|allow|autoriser|ok|got it|tout accepter|zustimmen|alle akzeptieren)\b", re.I)
 _BAD_SCHEME = re.compile(r"^(?:mailto|tel|sms|javascript|data|blob|file):", re.I)
 
