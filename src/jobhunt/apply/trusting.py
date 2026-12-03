@@ -676,6 +676,9 @@ def validate(run: _Run, plan: StepPlan, snap: PageSnapshot, resolve) -> _Validat
 
 _SENDS = re.compile(r"\b(?:absenden|abschicken|einreichen|bewerbung (?:ab)?senden|jetzt bewerben|inviare|invia candidatura|enviar|"
                     r"solicitar|verzenden|solliciteren|valider (?:ma|la|et envoyer)|deposer ma candidature|envoyer)\b")
+# (folded label) a button that confirms taking something AWAY (an entry of the form, a file) sends nothing
+_UNDOES = re.compile(r"\b(?:suppression|supprimer|effacer|retirer|delete|deletion|remove|removal|discard|loschen|entfernen|"
+                     r"eliminar|eliminare|verwijderen)\b")
 _MOVES = re.compile(r"\b(?:weiter|nachste[rs]?|zuruck|avanti|siguiente|seguinte|volgende|suivante?|precedent|vorherige|back|previous)\b")
 _PURE_MOVE = re.compile(r"(?:continuer|continue|next|next step|etape suivante|save and continue|enregistrer et continuer|"
                         + _MOVES.pattern + r")")
@@ -692,7 +695,7 @@ def effective_role(run: _Run, field: FormField, role: str, snap: PageSnapshot) -
     if role == "submit" and _PURE_MOVE.fullmatch(norm(label)) and not (engine.SUBMIT_RE.search(field.label) or _SENDS.search(label)):
         return "next"
     if role in ("next", "open_form", "other") and run.app_touched and (engine.SUBMIT_RE.search(field.label) or _SENDS.search(label)) \
-            and not engine.NAV_RE.search(field.label) and not _MOVES.search(label):
+            and not engine.NAV_RE.search(field.label) and not _MOVES.search(label) and not _UNDOES.search(label):
         return "submit"
     if role in ("signup", "login") and any(entry.kind == "file" and entry.value.strip() for entry in snap.fields):
         return "submit"
