@@ -804,7 +804,7 @@ async def test_the_button_that_only_ends_the_profile_step_of_a_wizard_is_not_the
     assert paths(core, "/site") == ["/site/jobs/100/candidate", "/site/jobs/100/questions"]
 
 
-@pytest.mark.parametrize("auto", [True, False])
+@pytest.mark.parametrize("auto", [True, False, "verify"])
 async def test_an_application_the_site_completes_through_a_mailed_link_is_confirmed_there(core, profile, tmp_path, fast, monkeypatch, auto):
     """After the send the site says: "click the verification link in the e-mail to complete your application". The link is
     read from the mailbox and its page shown in the application's window; the site completes the application there - by
@@ -822,8 +822,11 @@ async def test_an_application_the_site_completes_through_a_mailed_link_is_confir
             "'<h1>Merci !</h1><p>Votre candidature a bien été envoyée.</p>'; });")
     core.html["/site/jobs/100/applications/confirm_email/fixture"] = (
         '<title>Confirmation</title><main><h1>Confirmez votre candidature</h1><p>Sans redirection automatique, merci de '
-        'cliquer sur le bouton ci-dessous pour continuer.</p><button type="button" id="go">Continuer</button></main><script>'
-        + (done if auto else f"document.getElementById('go').onclick = () => {{ {done} }};") + "</script>")
+        'cliquer sur le bouton ci-dessous pour continuer.</p><button type="button" id="go">'
+        # (one platform words its button "verify your e-mail address", beside the site's own skip link and menu)
+        + ("Vérifiez votre adresse email" if auto == "verify" else "Continuer") + '</button></main>'
+        + ('<a href="#go">Passer au contenu principal</a><button type="button">Menu carrière</button>' if auto == "verify" else "") + '<script>'
+        + (done if auto is True else f"document.getElementById('go').onclick = () => {{ {done} }};") + "</script>")
     asked = []
 
     async def poll(address, bound_url, started, *, links_only=False, sign_in=False):
