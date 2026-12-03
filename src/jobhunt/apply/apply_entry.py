@@ -70,7 +70,7 @@ _POSTING = r"""() => {
       for (let at = node.closest(cookieBox); at; at = at.parentElement && at.parentElement.closest(cookieBox)) box = at;
       return box ? (box.innerText || '').slice(0, 4000) : '';
     };
-    const reject = /^(?:tout refuser|refuser(?: tout| les cookies| et fermer)?|reject all(?: cookies)?|reject|decline(?: all)?|deny(?: all)?|refuse(?: all)?|continuer sans accepter|necessary only|only necessary|alle ablehnen|ablehnen|nur notwendige)$/iu;
+    const reject = /^(?:tout refuser|refuser(?: tout| les cookies| et fermer)?|reject all(?: cookies)?|reject|decline(?: all)?|deny(?: all)?|refuse(?: all)?|continuer sans accepter|necessary only|only necessary|alle ablehnen|ablehnen|nur notwendige|continue with(?: only)?(?: the)?(?: strictly)? necessary cookies(?: only)?|(?:strictly )?necessary cookies only|essential(?: cookies)? only|only essential(?: cookies)?|continue without accepting|continuer avec (?:uniquement )?les cookies (?:strictement )?n[ée]cessaires(?: uniquement)?|cookies (?:strictement )?n[ée]cessaires uniquement|uniquement les cookies (?:strictement )?n[ée]cessaires|nur (?:notwendige|erforderliche|essenzielle) cookies(?: akzeptieren| zulassen)?)$/iu;
     const cookie = [...document.querySelectorAll('button, [role="button"], a[href], input[type="button"]')].filter(node =>
       visible(node) && reject.test(label(node)) && !!node.closest(cookieBox)
       && (/^(?:continuer sans accepter|tout refuser|reject all|alle ablehnen)/iu.test(label(node)) || /cookie|traceur|consent|cookies|tracking/iu.test(consentText(node))));

@@ -65,11 +65,12 @@ async def test_chat_widget_and_accept_only_cookie_dialog_over_the_apply_link(ser
     assert "chat" in {c["region"] for c in first}
 
 
-async def test_a_reject_button_is_preferred_over_accept(server, profile, tmp_path, fast):
+@pytest.mark.parametrize("refusal", ["Tout refuser", "Continue with only necessary cookies"])
+async def test_a_reject_button_is_preferred_over_accept(server, profile, tmp_path, fast, refusal):
     _, app = approved_fixture(profile, tmp_path, server.url("jobs/100"))
-    server.html["/jobs/100"] = '''<div id="cookie-banner" role="dialog" style="position:fixed;inset:0;background:#fff;z-index:99">
+    server.html["/jobs/100"] = f'''<div id="cookie-banner" role="dialog" style="position:fixed;inset:0;background:#fff;z-index:99">
       <p>Cookies</p><button onclick="fetch('/pixel-accept');this.parentNode.remove()">Tout accepter</button>
-      <button onclick="fetch('/pixel-reject');this.parentNode.remove()">Tout refuser</button></div>''' + job_page(
+      <button onclick="fetch('/pixel-reject');this.parentNode.remove()">{refusal}</button></div>''' + job_page(
         '<a href="/jobs/100/apply">Déposer ma candidature</a>')
     server.html["/jobs/100/apply"] = posting_form("/jobs/100/apply")
     result = await run(app, Advisor([StepPlan(page_kind="job_page"), form]))

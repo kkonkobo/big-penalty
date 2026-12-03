@@ -853,6 +853,20 @@ async def test_a_cookie_dialog_is_still_refused_when_it_offers_that(page):  # no
     assert await dismiss_consent(page) == "Tout refuser"
 
 
+@pytest.mark.parametrize("label", ["Continue with only necessary cookies", "Continuer avec les cookies nécessaires uniquement",
+                                   "Strictly necessary cookies only", "Nur notwendige Cookies"])
+async def test_the_necessary_cookies_only_choice_is_the_refusal(page, label):  # noqa: F811
+    """A banner without a "reject" offers "continue with only necessary cookies": that is its refusal. "Accept all" was
+    clicked instead, and one careers platform then answers "cookies are not enabled" on its account page."""
+    from jobhunt.apply.consent import dismiss_consent
+
+    await page.set_content(f'''<div role="dialog" id="privacy-banner" style="position:fixed;inset:10%;background:#fff">
+        <p>We use cookies and trackers to improve your experience.</p><button onclick="document.body.dataset.choice='necessary'">{label}</button>
+        <button onclick="document.body.dataset.choice='accept'">Accept All</button><button>Manage my preferences</button></div>''')
+    assert await dismiss_consent(page) == label
+    assert await page.locator("body").get_attribute("data-choice") == "necessary"
+
+
 def test_a_required_agreement_with_a_yes_i_agree_option_is_agreed_to():
     undertaking = field(ref="a1", kind="select", required=True,
                         label="I agree that I will not disclose or use any confidential information of others, including any former employer.",
