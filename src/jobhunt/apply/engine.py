@@ -88,7 +88,8 @@ MAIL_CONFIRM_RE = re.compile(
     r"finali[sz]e|confirm)\b[^.!?]{0,40}\b(?:candidature|application)\b|\b(?:completer|finaliser|confirmer|complete|finali[sz]e|confirm)"
     r"\b[^.!?]{0,40}\b(?:candidature|application)\b[^.!?]{0,100}\b(?:lien|link)\b")
 # (folded label) the one way on of a confirmation page that did not move on by itself
-CONFIRM_BUTTON_RE = re.compile(r"(?:continuer|continue|confirmer|confirm|valider|poursuivre|weiter)\b")
+CONFIRM_BUTTON_RE = re.compile(r"(?:continuer|continue|confirme[rz]?|confirm|valide[rz]?|verifie[rz]?|verify|finalise[rz]?|finali[sz]e|"
+                               r"poursuivre|weiter|bestatigen)\b")
 # (folded text) the site says it mails a link that signs the visitor in
 MAIL_SIGN_IN_RE = re.compile(
     r"(?:recevrez|avons envoye|venons de vous envoyer|vous a ete envoye|will receive|have sent|just sent|we sent|sent you)[^.!?]{0,80}"
