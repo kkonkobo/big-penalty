@@ -150,6 +150,7 @@ OBSERVE_S = 12.0         # after a post-data click: how long the engine only obs
 OBSERVE_POLL_S = 2.0     # re-snapshot interval of that observation
 TRUSTING_OBSERVE_S = 30.0  # planner-trusting runs wait longer for the receipt page (slow confirmations, redirects)
 SEND_IN_PROGRESS_WAITS = 3  # ... and as many times again while the site shows that the send is still in progress
+TRANSIT_WAIT_S = 3.0     # trusting mode: pause before reading again a page caught between two steps
 # (folded label) a send button while the site works on the send
 SEND_BUSY_RE = re.compile(r"(?:submitting|sending|saving|uploading|processing|envoi en cours|en cours d envoi|en cours d'envoi|"
                           r"transmission en cours|veuillez patienter|merci de patienter|please wait|wird gesendet)\b")
@@ -860,6 +861,7 @@ class _Run:
         self.confirmed_accounts: set[str] = set()  # accounts this run already recorded as existing
         self.unoffered: dict[tuple[str, str], str] = {}  # closed lists that do not offer the candidate's recorded answer
         self.replans: dict[str, int] = {}    # trusting mode: re-reads of a page made instead of a click (per page URL)
+        self.transit_rounds: dict[str, int] = {}  # trusting mode: re-reads of a page caught between two steps (per page URL)
         self.presend: dict[str, int] = {}  # trusting mode: re-reads made before a final click, per page
         self.signed_up: set[str] = _Accounts()     # account addresses where an account-creation click was made in this run
         self.maybe_created: set[str] = _Accounts()  # ... where a sent creation form was followed by another page: may exist
@@ -4057,6 +4059,17 @@ class _Run:
                     self.presend[page_key] = self.presend.get(page_key, 0) + 1
                     log.note = self._r("; ".join(x for x in (log.note, *v.notes, "relecture avant l'envoi") if x))[:900]
                     await self._shot(log)
+                    continue
+                held = {f.ref for f in snap.fields}
+                if (blocking and not handled and all(not q.ref or q.ref not in held for q in blocking)
+                        and self.transit_rounds.get(page_key, 0) < 2):
+                    # Everything in the way is something the planner names that this reading of the page does not hold - the
+                    # "continue" button of the step just left, while the next step is still loading. The page is between
+                    # two steps, not asking a question: it is read again after a pause. Twice per page at most.
+                    self.transit_rounds[page_key] = self.transit_rounds.get(page_key, 0) + 1
+                    log.note = self._r("; ".join(x for x in (log.note, *v.notes, "page entre deux étapes : relecture") if x))[:900]
+                    await self._shot(log)
+                    await asyncio.sleep(TRANSIT_WAIT_S)
                     continue
                 unset |= {q.ref for q in v.questions if q.ref}  # (answers refused before typing too: no such entry in the list)
                 if (blocking and all(q.ref in unset for q in blocking) and not v.upload_failed
