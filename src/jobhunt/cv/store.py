@@ -271,7 +271,9 @@ def approve_revision(app_id: int, rev: int, *, file_sha256: str | None, ignore_e
             return _from_row(c.execute(_SELECT + " WHERE a.id=?", (app_id,)).fetchone())
         note = None
         if errors:
-            note = f"Approuvé à la main malgré {len(errors)} erreur(s) de vérification (jamais éligible à l'envoi automatique)."
+            note = (f"Approuvé automatiquement malgré {len(errors)} erreur(s) de vérification du contenu (réglage du propriétaire)."
+                    if approved_by == "auto" else
+                    f"Approuvé à la main malgré {len(errors)} erreur(s) de vérification (jamais éligible à l'envoi automatique).")
         c.execute("UPDATE applications SET status='approved', approved_rev=?, approved_sha256=?, approved_at=?,"
                   " approval_override=?, approved_by=?, notes=?, updated_at=? WHERE id=?",
                   (rev, r["pdf_sha256"], _iso(now()), 1 if errors else 0, approved_by, note, _iso(now()), app_id))

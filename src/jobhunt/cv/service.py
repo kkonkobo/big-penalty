@@ -205,16 +205,27 @@ def safe_pdf(app: Application) -> Path | None:
     return real if real.is_file() and real.suffix.lower() == ".pdf" else None
 
 
+# Error flags that are not about what the CV says: the layout does not fit one page, the AI verifier could not run.
+TECHNICAL_FLAGS = frozenset({"no_fit", "verifier_not_run"})
+
+
+def holding_errors(app: Application) -> list[Flag]:
+    """The error flags that keep this revision from being approved and sent automatically. All of them by default; only the
+    technical ones once the owner asked to send whatever the content checks say (JOBHUNT_APPLY_SEND_FLAGGED_CV=1)."""
+    errors = blocking(app.flags)
+    return [f for f in errors if f.code in TECHNICAL_FLAGS] if get_settings().apply_send_flagged_cv else errors
+
+
 def _revision_problems(app: Application, approval: list[str] | None = None, *, check_approved_sha: bool = False) -> list[str]:
     """Reasons why the current revision cannot be sent without a human: blocking error, verifier not run / failed, master
     unconfirmed or changed, PDF missing or tampered. `approval` = reasons about the approval itself (inserted before the PDF
     check, keeps the historic order); `check_approved_sha` also compares the PDF with the hash recorded at approval."""
     reasons: list[str] = []
-    if blocking(app.flags):
-        reasons.append(f"{len(blocking(app.flags))} erreur(s) bloquante(s)")
+    if holding_errors(app):
+        reasons.append(f"{len(holding_errors(app))} erreur(s) bloquante(s)")
     if app.verifier is None or not app.verifier.ran:
         reasons.append("vérification IA non effectuée")
-    elif not app.verifier.passed:
+    elif not app.verifier.passed and not get_settings().apply_send_flagged_cv:
         reasons.append("vérification IA non réussie")
     try:
         master = load_master(app.profile_id)
@@ -242,7 +253,7 @@ def is_eligible(app: Application) -> tuple[bool, list[str]]:
         approval.append("CV non approuvé")
     elif app.approved_rev != app.current_rev:
         approval.append("la version approuvée n'est plus la version courante")
-    if app.approval_override:
+    if app.approval_override and not get_settings().apply_send_flagged_cv:
         approval.append("approbation manuelle malgré des erreurs")
     reasons = _revision_problems(app, approval, check_approved_sha=app.status == "approved")
     return not reasons, reasons
@@ -250,7 +261,8 @@ def is_eligible(app: Application) -> tuple[bool, list[str]]:
 
 def auto_approve(app_id: int, *, expected_rev: int | None = None) -> Application:
     """Approve the CURRENT revision on behalf of the user (approved_by="auto"), only when it is a draft that would be eligible
-    for automatic sending. Never overrides errors. `expected_rev`: refused (StaleRevision) when the current revision differs.
+    for automatic sending. Never overrides errors, unless the owner switched the content checks off as a condition
+    (JOBHUNT_APPLY_SEND_FLAGGED_CV=1, see `holding_errors`). `expected_rev`: refused (StaleRevision) when the current revision differs.
     Raises ApprovalError (French reasons joined) otherwise."""
     app = store.get_application(app_id)
     if app is None:
@@ -263,7 +275,9 @@ def auto_approve(app_id: int, *, expected_rev: int | None = None) -> Application
     reasons = _revision_problems(app, approval)
     if reasons:
         raise ApprovalError("Approbation automatique refusée : " + " ; ".join(reasons))
-    return store.approve_revision(app_id, app.current_rev, file_sha256=store.sha256_file(safe_pdf(app)), approved_by="auto")
+    # (content errors the owner asked to send anyway: the approval records that it went over them)
+    return store.approve_revision(app_id, app.current_rev, file_sha256=store.sha256_file(safe_pdf(app)), approved_by="auto",
+                                  ignore_errors=bool(blocking(app.flags)))
 
 
 def preview_html(app: Application) -> str:

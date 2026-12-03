@@ -118,6 +118,42 @@ def test_manual_override_stays_non_eligible_and_auto_approve_never_overrides(pro
     assert not eligible and "approbation manuelle malgré des erreurs" in reasons
 
 
+@pytest.fixture
+def send_flagged(monkeypatch):
+    from jobhunt.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "apply_send_flagged_cv", True)
+
+
+def test_content_flags_and_a_failed_verdict_no_longer_hold_a_revision_once_the_owner_asked(profile, job, master, tmp_path, send_flagged):
+    """JOBHUNT_APPLY_SEND_FLAGGED_CV=1: what the checks say about the CV's content (an unattested claim, the verifier's
+    "hard fact", its failed verdict) does not keep the revision from automatic approval and sending."""
+    from jobhunt.cv.check import Flag
+    from jobhunt.cv.verify import VerifierReport
+
+    hard_fact = Flag(level="error", code="verifier_hard_fact", location="summary", message="fait non attesté")
+    a = make_app(profile, job, tmp_path, master_hash=master.content_hash, flags=[ERROR, hard_fact], verifier=VerifierReport(ran=True, passed=False))
+    b = cvs.auto_approve(a.id)
+    assert b.status == "approved" and b.approved_by == "auto" and cvs.is_eligible(b) == (True, [])
+
+
+@pytest.mark.parametrize("kw, text", [
+    ({"flags": [cvs.NO_FIT_FLAG]}, "erreur(s) bloquante(s)"),
+    ({"verifier": None}, "vérification IA non effectuée"),
+    ({"with_pdf": False}, "PDF absent"),
+])
+def test_the_technical_conditions_still_hold_a_revision(profile, job, master, tmp_path, send_flagged, kw, text):
+    a = make_app(profile, job, tmp_path, master_hash=master.content_hash, **kw)
+    with pytest.raises(cvs.ApprovalError, match=re.escape(text)):
+        cvs.auto_approve(a.id)
+    assert store.get_application(a.id).status == "draft"
+
+
+def test_a_revision_approved_by_hand_despite_content_errors_may_then_be_sent(profile, job, master, tmp_path, send_flagged):
+    a = make_app(profile, job, tmp_path, master_hash=master.content_hash, flags=[ERROR])
+    assert cvs.is_eligible(cvs.approve(a.id, 1, ignore_errors=True)) == (True, [])
+
+
 def test_is_eligible_of_a_draft_is_unchanged(profile, job, master, tmp_path):
     a = make_app(profile, job, tmp_path, master_hash=master.content_hash)
     assert cvs.is_eligible(a) == (False, ["CV non approuvé"])
