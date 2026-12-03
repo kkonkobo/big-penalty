@@ -638,6 +638,18 @@ def test_next_becomes_submit_on_a_sending_label_once_the_application_is_touched(
     assert trusting.effective_role(run_of(app_touched=False), button, "next", snap) == "next"
 
 
+@pytest.mark.parametrize("label", ["Confirmer la suppression", "Confirm deletion", "Supprimer", "Löschen bestätigen"])
+def test_the_button_that_confirms_a_deletion_is_not_the_send(label):
+    """An entry of the form (a training the site read from the CV) is removed through "Supprimer" then "Confirmer la
+    suppression". "Confirmer" reads like a send, and the click was recorded as the application's send: the run then waited
+    for a receipt that could not come and stopped "unconfirmed" in the middle of the form."""
+    button = FormField(ref="b1", kind="button", label=label)
+    assert trusting.effective_role(run_of(app_touched=True), button, "next", snap_of(button)) == "next"
+    assert trusting.effective_role(run_of(app_touched=True), button, "other", snap_of(button)) == "other"
+    sends = FormField(ref="b2", kind="button", label="Confirmer ma candidature")
+    assert trusting.effective_role(run_of(app_touched=True), sends, "next", snap_of(sends)) == "submit"
+
+
 def test_navigation_label_stays_next():
     button = field(kind="button", label="Suivant")
     assert trusting.effective_role(run_of(app_touched=True), button, "next", snap_of(button)) == "next"
