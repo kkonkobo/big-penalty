@@ -85,6 +85,10 @@ class Settings(BaseModel):
     # JOBHUNT_APPLY_RETRY_VERIFIED_NOT_SENT=1: an application whose uncertain send was settled "not sent" may be sent again by
     # the automatic pass (default: only by hand, in supervised mode)
     apply_retry_verified_not_sent: bool = False
+    # JOBHUNT_APPLY_SEND_FLAGGED_CV=1: what the CV checks say about the CONTENT (a term or a claim not found in the master CV,
+    # the AI verifier's "hard fact" / failed verdict) no longer keeps a revision from automatic approval and sending; the
+    # technical conditions stay (verifier ran, one-page PDF intact, master confirmed and unchanged, revision approved)
+    apply_send_flagged_cv: bool = False
     # JOBHUNT_APPLY_RETRY_PAUSES=1: a "needs a human" pause older than the retry epoch that never reached the send click is
     # tried again by the automatic pass (default: it waits for the candidate). A CAPTCHA pause always waits.
     apply_retry_stale_pauses: bool = False
@@ -200,6 +204,7 @@ def get_settings() -> Settings:
         apply_network_filter=env("JOBHUNT_APPLY_NETWORK_FILTER", "0").strip().lower() in ("1", "true", "yes", "on"),
         apply_fill_mode="strict" if env("JOBHUNT_APPLY_FILL_MODE", "planner").strip().lower() == "strict" else "planner",
         apply_retry_verified_not_sent=env("JOBHUNT_APPLY_RETRY_VERIFIED_NOT_SENT", "0").strip().lower() in ("1", "true", "yes", "on"),
+        apply_send_flagged_cv=env("JOBHUNT_APPLY_SEND_FLAGGED_CV", "0").strip().lower() in ("1", "true", "yes", "on"),
         apply_retry_stale_pauses=env("JOBHUNT_APPLY_RETRY_PAUSES", "0").strip().lower() in ("1", "true", "yes", "on"),
         apply_host_pause=env("JOBHUNT_APPLY_HOST_PAUSE", "0").strip().lower() in ("1", "true", "yes", "on"),
         apply_hold_similar_roles=env("JOBHUNT_APPLY_HOLD_SIMILAR_ROLES", "0").strip().lower() in ("1", "true", "yes", "on"),

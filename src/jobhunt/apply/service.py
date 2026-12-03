@@ -191,8 +191,8 @@ def _draft_problems(app: Application, job, reads: policy.QueuePolicyReads) -> li
     probe = app
     if app.status == "draft":
         probe = app.model_copy(update={"status": "approved", "approved_rev": app.current_rev, "approved_sha256": app.pdf_sha256})
-        if app.errors:
-            out.append(f"{len(app.errors)} erreur(s) bloquante(s) dans le CV")
+        if cvs.holding_errors(app):
+            out.append(f"{len(cvs.holding_errors(app))} erreur(s) bloquante(s) dans le CV")
     out += policy.queue_problems(probe, job, reads)
     if (job is None or job.profile_id != app.profile_id or job.id != app.job_id) and cvs.safe_pdf(app) is None:
         out.append("PDF absent")
@@ -1892,7 +1892,7 @@ async def _auto_one(app: Application, job, tag: str, summary: ApplySummary, emit
             app = new
             emit(f"{tag} : CV régénéré (CV maître modifié)")
     def broken(a: Application) -> bool:
-        return a.status == "draft" and (bool(a.errors) or cvs.safe_pdf(a) is None)
+        return a.status == "draft" and (bool(cvs.holding_errors(a)) or cvs.safe_pdf(a) is None)
 
     while broken(app) and regenerate is not None:  # blocking errors / no PDF: a fresh revision may be clean (bounded retries)
         new = await regenerate(app, job)
@@ -1902,7 +1902,8 @@ async def _auto_one(app: Application, job, tag: str, summary: ApplySummary, emit
         emit(f"{tag} : CV régénéré (erreurs bloquantes), nouvel essai")
     if broken(app):
         summary.to_fix += 1
-        emit(f"{tag} : à corriger ({len(app.errors)} erreur(s) bloquante(s) dans le CV)" if app.errors else f"{tag} : à corriger (PDF absent)")
+        held = cvs.holding_errors(app)
+        emit(f"{tag} : à corriger ({len(held)} erreur(s) bloquante(s) dans le CV)" if held else f"{tag} : à corriger (PDF absent)")
         return
     if not s.apply_auto:
         summary.waiting += 1

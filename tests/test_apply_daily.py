@@ -186,6 +186,20 @@ async def test_blocking_errors_stay_drafts(env, profile):
     assert any("à corriger (1 erreur(s) bloquante(s) dans le CV)" in line for line in lines) and "1 à corriger" in lines[-1]
 
 
+async def test_a_cv_the_content_checks_flag_is_approved_and_sent_once_the_owner_asked_for_it(env, profile, settings, monkeypatch):
+    """Owner's rule (2026-12-03): a term or a claim the checks did not find in the master CV no longer holds the application.
+    The draft is approved and sent in the same pass, without a regeneration; a CV that does not fit one page still waits."""
+    from jobhunt.cv.service import NO_FIT_FLAG
+
+    monkeypatch.setattr(settings, "apply_send_flagged_cv", True)
+    flagged, unfit = env.job(1, 90), env.job(2, 85)
+    env.flags[flagged.id], env.flags[unfit.id] = [ERROR], [NO_FIT_FLAG]
+    s, lines = await daily(profile)
+    sent = store.find_application(profile.id, flagged.id)
+    assert [a for a, _ in env.runs] == [sent.id] and sent.approved_by == "auto" and (s.sent, s.to_fix) == (1, 1)
+    assert store.find_application(profile.id, unfit.id).status == "draft"
+
+
 async def test_paused_and_twice_failed_applications_are_not_relaunched(env, profile):
     paused, failed, ok = env.job(1, 95), env.job(2, 90), env.job(3, 80)
     pa, fa, _ = (env.draft(j) for j in (paused, failed, ok))
