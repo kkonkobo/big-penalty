@@ -852,6 +852,8 @@ class _Run:
         self.mail_confirm_tried = False      # trusting mode: at most one application confirmed through a mailed link
         self.rejected_submits = 0            # trusting mode: final clicks the page's own validation refused
         self.sent_url = ""                   # page URL of the last final click
+        self.standing_banners: set[str] = set()  # trusting mode: banner texts that stood on a page before the first click there
+        self.banner_pages: set[str] = set()  # ... and the pages they were read on
         self.sent_empty: set[tuple[str, str]] = set()  # trusting mode: required fields left empty at the last guarded click
         self.click_filled: set[tuple[str, str]] = set()  # trusting mode: fields that held a value at the last guarded click
         self.reuploads = 0                   # trusting mode: times the uploads were forgotten because the site said no file came
@@ -1282,12 +1284,26 @@ class _Run:
         return False
 
     async def _banner_error(self) -> bool:
-        """A form-level error banner is visible somewhere on the page (any frame)."""
+        """A form-level error banner is visible somewhere on the page (any frame). A box that already stood on the page
+        before the run's first click there (a site's standing warning: "beware of fake recruiters") is not an answer to
+        that click."""
+        standing = getattr(self, "standing_banners", None)
         for fr in self.page.frames:
             with contextlib.suppress(Exception):
-                if await fr.evaluate(_BANNER_JS):
+                if not standing:
+                    if await fr.evaluate(_BANNER_JS):
+                        return True
+                elif any(isinstance(text, str) and text not in standing for text in await fr.evaluate(_BANNER_TEXTS_JS)):
                     return True
         return False
+
+    async def _note_standing_banners(self) -> None:
+        """Before the first click that may send data from a page: what its banners already say."""
+        key = urldefrag(self.page.url).url
+        if key in self.banner_pages:
+            return
+        self.banner_pages.add(key)
+        self.standing_banners |= set(await self._banner_texts())
 
     async def _banner_texts(self) -> list[str]:
         """What the page's error banners say (any frame; three at most)."""
@@ -4247,6 +4263,9 @@ class _Run:
                 except _DecisionHold as hold:
                     return hold.result
             before = (self.final_clicked, self.submit_clicks, self.nav_pending, self.pending, self.last_sent, self.nav_ref, self.final_awaiting)
+            if self.trusting and (final or (self.mode == "submit" and post_data)):
+                with contextlib.suppress(Exception):
+                    await self._note_standing_banners()
             if final:
                 try:
                     if self.on_submit_click is not None and not self.autonomous:
