@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import cached_property
 from typing import Literal
 
@@ -15,6 +15,7 @@ from jobhunt.cv import service, store
 from jobhunt.cv.master import MasterError, load_master
 from jobhunt.cv.store import Application
 from jobhunt.dedupe import MergedJob, canonical_url, normalize_company
+from jobhunt.employers import EmployerCounts, spread
 from jobhunt.freshness import MAX_JOB_AGE_DAYS, expired_by_runs, over_age_limit, start_of_today_paris
 from jobhunt.origin import MIN_CONFIDENCE, is_aggregator
 from jobhunt.origin import normalize_title as _normalize_role_title
@@ -79,6 +80,31 @@ def _find_duplicate(app, job, reserved, lookup_app, candidates, keys):
         if (url and other_url == url) or (role != "|" and other_role == role):
             return other
     return None
+
+
+class EmployerSends:
+    """The applications one profile sent (or may have sent) to each employer within the cap's window."""
+
+    def __init__(self, profile_id: int, now: datetime | None = None) -> None:
+        since = (now or db.now()) - timedelta(days=get_settings().apply_company_window_days)
+        sent = apply_store.sent_employers(profile_id, since)
+        self._counts = EmployerCounts(company for _, company in sent)
+        self._jobs = {job_id for job_id, _ in sent}
+
+    def to(self, job: MergedJob) -> int:
+        """Applications sent to the employer of `job`, its own application left out."""
+        return max(0, self._counts.count(job.company) - (job.id in self._jobs))
+
+
+def employer_cap_reached(job: MergedJob, now: datetime | None = None) -> bool:
+    """The employer of `job` already has its share of the profile's applications (setting `apply_company_cap`, 0 = no cap)."""
+    cap = get_settings().apply_company_cap
+    return cap > 0 and job.profile_id is not None and EmployerSends(job.profile_id, now).to(job) >= cap
+
+
+def employer_cap_reason() -> str:
+    s = get_settings()
+    return f"plafond de {s.apply_company_cap} candidature(s) par entreprise sur {s.apply_company_window_days} jours atteint"
 
 
 def _confirmed_master_hash(profile_id: int) -> str | None:
@@ -187,6 +213,8 @@ def _submit_problems(app: Application, job: MergedJob | None, *, trigger: Litera
             out.append("intervention manuelle requise sur le site")
         if app.approved_by == "portal":
             out.append("ancien accord limité au mode supervisé : nouvel accord requis")
+        if employer_cap_reached(job, now):
+            out.append(employer_cap_reason())
         if not s.apply_auto:
             out.append("envoi automatique désactivé")
         ok, reasons = service.is_eligible(app)
@@ -199,15 +227,25 @@ def _submit_problems(app: Application, job: MergedJob | None, *, trigger: Litera
     return list(dict.fromkeys(out))
 
 
-def auto_candidates(profile_id: int, now: datetime | None = None) -> list[MergedJob]:
+def auto_candidates(profile_id: int, now: datetime | None = None, *, held: list[MergedJob] | None = None) -> list[MergedJob]:
     """Jobs the daily run should prepare / send, best RANK first (score x freshness weight, see `freshness.rank_score`):
     scored at least `apply_prepare_min_score`, fresh, not expired, real company link, job still open, and no submitted /
     failed / withdrawn application for it. The owner's rule: of two jobs that are otherwise equal, the fresher one ranks
-    higher and goes first."""
+    higher and goes first.
+    With a cap per employer (`apply_company_cap` > 0) the jobs of the employers that already have their share are left out
+    (appended to `held` when given) and the others go round by round: every employer's next application before any
+    employer's one after that, best rank first inside a round (see `employers.spread`)."""
     s = get_settings()
     done = {a.job_id for a in store.list_applications(profile_id) if a.status in BLOCKING_APPLICATION_STATUSES}
     # include_stale: the shortlist hides jobs older than its 14-day window, sending has its own limit (apply_max_age_days)
     jobs = db.query_jobs(profile_id, min_score=s.apply_prepare_min_score, sort="rank", as_of=now,
                          include_stale=s.apply_max_age_days > MAX_JOB_AGE_DAYS)
     jobs = [j for j in jobs if over_age_limit(j, s.apply_max_age_days, now) is not True]
-    return [j for j in jobs if j.status not in CLOSED_JOB_STATUSES and _usable_origin(j) and j.id not in done]
+    jobs = [j for j in jobs if j.status not in CLOSED_JOB_STATUSES and _usable_origin(j) and j.id not in done]
+    if s.apply_company_cap <= 0:
+        return jobs
+    sends = EmployerSends(profile_id, now)
+    kept, left_out = spread(jobs, sends.to, cap=s.apply_company_cap)
+    if held is not None:
+        held.extend(left_out)
+    return kept

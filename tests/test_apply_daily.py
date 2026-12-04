@@ -847,8 +847,8 @@ async def test_an_application_already_resumed_and_sent_by_someone_else_is_skippe
     facts.save_custom_answers(profile.id, [("Q ?", "R")])
     candidates = policy.auto_candidates
 
-    def after_listing(pid, now=None):
-        found = candidates(pid, now)
+    def after_listing(pid, now=None, **kw):
+        found = candidates(pid, now, **kw)
         cvs_sent(app)  # sent by someone else AFTER the pass listed its candidates
         return found
 
@@ -1105,3 +1105,42 @@ async def test_an_offer_the_site_closed_twice_in_a_row_leaves_the_queue(env, pro
     assert len(env.runs) == 2 and any("retirée de la file" in line for line in lines)
     await daily(profile)
     assert len(env.runs) == 2
+
+
+# ------------------------------------------------------------------ cap per employer
+async def test_the_pass_stops_at_three_applications_per_employer_and_prepares_nothing_more_there(env, profile):
+    big = [make_job(profile, title=f"Poste {n}", company="Grande Société", score=95 - n,
+                    url=f"https://careers.exemple.test/jobs/g{n}") for n in range(5)]
+    small = env.job(1, 61)
+    s, lines = await daily(profile)
+    # the small employer's only posting goes before the big one's second, however low its score
+    assert [job_id for kind, job_id in env.order if kind == "run"] == [big[0].id, small.id, big[1].id, big[2].id]
+    assert env.prepared == [big[0].id, small.id, big[1].id, big[2].id]  # no CV for the two that cannot be sent
+    assert (s.sent, s.held, s.prepared) == (4, 2, 4)
+    assert sum("laissée de côté (plafond de 3 candidature(s) par entreprise sur 30 jours atteint)" in line for line in lines) == 2
+    assert "2 laissée(s) de côté (plafond par entreprise)" in s.breakdown()
+
+    env.prepared.clear()
+    env.order.clear()
+    s, lines = await daily(profile)  # next pass: the employer has its share, its postings are not even listed
+    assert not env.order and (s.sent, s.held) == (0, 2)
+    assert any("Entreprises déjà servies" in line and "2 offre(s) laissée(s) de côté" in line for line in lines)
+
+
+async def test_a_failed_send_does_not_use_up_the_employer_s_share(env, profile):
+    jobs = [make_job(profile, title=f"Poste {n}", company="Grande Société", score=95 - n,
+                     url=f"https://careers.exemple.test/jobs/g{n}") for n in range(4)]
+    env.raises[jobs[0].id] = service.ApplyError("page indisponible")
+    s, _ = await daily(profile)
+    assert [job_id for kind, job_id in env.order if kind == "run"] == [j.id for j in jobs]  # the fourth takes the failed one's place
+    assert (s.sent, s.held) == (3, 0)
+
+
+async def test_no_cap_per_employer_when_the_setting_is_zero(env, profile, settings, monkeypatch):
+    monkeypatch.setattr(settings, "apply_company_cap", 0)
+    jobs = [make_job(profile, title=f"Poste {n}", company="Grande Société", score=95 - n,
+                     url=f"https://careers.exemple.test/jobs/g{n}") for n in range(5)]
+    small = env.job(1, 61)
+    s, _ = await daily(profile)
+    assert [job_id for kind, job_id in env.order if kind == "run"] == [j.id for j in jobs] + [small.id]
+    assert (s.sent, s.held) == (6, 0) and "laissée" not in s.breakdown()

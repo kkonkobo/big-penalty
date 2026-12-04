@@ -100,6 +100,14 @@ class Settings(BaseModel):
     # for "ce n'est pas un doublon", even when both postings have their own link on the same career site (default: two
     # links on one site are two openings and both are sent; the same posting is still never sent twice)
     apply_hold_similar_roles: bool = False
+    # Owner (2026-12-04): applying again and again to the same company makes no sense, even for another role.
+    # JOBHUNT_APPLY_COMPANY_CAP: applications the automatic pass sends to one employer (a group and its divisions count
+    # together, see `jobhunt.employers`) within JOBHUNT_APPLY_COMPANY_WINDOW_DAYS rolling days. The pass also goes round by
+    # round (every employer gets a first application before any employer gets a second one; score x freshness inside a
+    # round) and the web search for employer links leaves out the employers that already have their share. 0 = no cap and
+    # no rounds: score x freshness alone, as before. A send made by hand is never capped.
+    apply_company_cap: int = 3
+    apply_company_window_days: int = 30
     # JOBHUNT_APPLY_MAX_AGE_DAYS: oldest job (effective posting date) an application may still be sent to. The search and
     # the shortlist keep their own 14-day freshness window; this one only governs sending.
     apply_max_age_days: int = 14
@@ -208,6 +216,8 @@ def get_settings() -> Settings:
         apply_retry_stale_pauses=env("JOBHUNT_APPLY_RETRY_PAUSES", "0").strip().lower() in ("1", "true", "yes", "on"),
         apply_host_pause=env("JOBHUNT_APPLY_HOST_PAUSE", "0").strip().lower() in ("1", "true", "yes", "on"),
         apply_hold_similar_roles=env("JOBHUNT_APPLY_HOLD_SIMILAR_ROLES", "0").strip().lower() in ("1", "true", "yes", "on"),
+        apply_company_cap=max(0, int(env("JOBHUNT_APPLY_COMPANY_CAP") or 3)),
+        apply_company_window_days=max(1, int(env("JOBHUNT_APPLY_COMPANY_WINDOW_DAYS") or 30)),
         apply_max_age_days=int(env("JOBHUNT_APPLY_MAX_AGE_DAYS") or 14),
         apply_prepare_min_score=float(env("JOBHUNT_APPLY_PREPARE_MIN_SCORE") or 60),
         apply_prepare_daily_cap=int(env("JOBHUNT_APPLY_PREPARE_DAILY_CAP") or 15),

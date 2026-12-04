@@ -102,6 +102,7 @@ class ApplySummary(BaseModel):
     supervised: int = 0
     to_check: int = 0                  # sent attempts left unconfirmed: verify on the company's site
     to_fix: int = 0                    # CV with blocking errors: skipped until corrected
+    held: int = 0                      # left aside: their employer already has its share of applications (cap per employer)
     paused_by: dict[str, int] = Field(default_factory=dict)   # pause reason (question / e-mail / CAPTCHA / compte / site non approuvé) -> n
     asked: dict[str, int] = Field(default_factory=dict)       # normalized unknown-question label -> how many paused runs asked it
     errors: list[str] = Field(default_factory=list)
@@ -114,8 +115,9 @@ class ApplySummary(BaseModel):
         """One line the owner can act on: sent, paused by reason, to check, to fix, blocked, technical failures."""
         paused = f"{self.paused} en pause" + (" (" + ", ".join(f"{k} {v}" for k, v in sorted(self.paused_by.items())) + ")" if self.paused_by else "")
         supervised = f" · {self.supervised} à envoyer en mode supervisé" if self.supervised else ""
+        held = f" · {self.held} laissée(s) de côté (plafond par entreprise)" if self.held else ""
         return (f"{self.sent} envoyée(s) · {paused} · {self.to_check} à vérifier · {self.to_fix} à corriger · "
-                f"{self.waiting} bloquée(s) · {self.failed} échec(s) technique(s){supervised}")
+                f"{self.waiting} bloquée(s) · {self.failed} échec(s) technique(s){supervised}{held}")
 
 
 BUCKET_ORDER: tuple[str, ...] = ("needs_verification", "to_validate", "paused", "sending", "failed", "blocked", "sent")
@@ -1734,7 +1736,9 @@ async def daily_apply(profile_id: int, *, emit: Callable[[str], None] = _print_n
     """Automatic pass (daily run, or `apply auto`): prepare CVs for the best fresh jobs. If automatic sending is on,
     auto-approve and send those at or above the auto threshold, within the daily cap. Jobs go best rank first (score x
     freshness, see `policy.auto_candidates`), whether their CV exists or is prepared on the way; once the preparation cap is reached, the
-    jobs that still need a CV are skipped and those that have one still go. One French progress line per application
+    jobs that still need a CV are skipped and those that have one still go. An employer that already has its share of
+    applications (`apply_company_cap` within `apply_company_window_days`) gets no more: its jobs are counted, not prepared,
+    not sent. One French progress line per application
     (`[n/N] Société — Poste : envoyée | en pause (…) | à vérifier | à corriger | bloquée (raison)`), then the counts. Never
     raises for one job's failure.
     `limit`: stop after that many applications SENT. `min_score`: raises the prepare / auto thresholds.
@@ -1752,9 +1756,14 @@ async def daily_apply(profile_id: int, *, emit: Callable[[str], None] = _print_n
     shared_llm, shared_pool = _Llm(llm), _Pool(pool, headless=headless)
     send_stack, lock_held = contextlib.ExitStack(), False
     try:
-        cands = policy.auto_candidates(profile_id)
+        over_cap: list = []
+        cands = policy.auto_candidates(profile_id, held=over_cap)
         if min_score is not None:
             cands = [j for j in cands if (j.score or 0) >= min_score]
+            over_cap = [j for j in over_cap if (j.score or 0) >= min_score]
+        if over_cap:
+            summary.held += len(over_cap)
+            emit(f"Entreprises déjà servies ({policy.employer_cap_reason()}) : {len(over_cap)} offre(s) laissée(s) de côté")
         apps = cvstore.applications_by_job(profile_id)
         try:  # one lock for the whole sending pass
             send_stack.enter_context(send_lock())
@@ -1801,6 +1810,10 @@ async def daily_apply(profile_id: int, *, emit: Callable[[str], None] = _print_n
                 break
             tag = f"[{n}/{total}] {job.company or 'entreprise'} — {job.title}"
             try:
+                if policy.employer_cap_reached(job):  # reached during this pass: nothing more is prepared or sent there
+                    summary.held += 1
+                    emit(f"{tag} : laissée de côté ({policy.employer_cap_reason()})")
+                    continue
                 if job.id not in apps:
                     if budget[0] >= s.apply_prepare_daily_cap:
                         if not capped:
