@@ -40,6 +40,10 @@ CODE_LABEL = re.compile(r'code|one.time.password|\botp\b|verif|vérifi|bestätig
 VERIFY_ENDPOINT = re.compile(r'(?:^|/)(?:verify(?:[-_]?email|[-_]?code)?|confirm(?:[-_]?email|[-_]?code)?|'
                              r'email[-_]?(?:verification|confirmation)|verification|otp|activate)/?$', re.I)
 MAX_MESSAGES = 10
+# ... looked at per reading of the mailbox (the newest ones); over a whole wait, at most this many are looked at. The
+# older mails of the day from the same senders (a platform that mails for many employers) must not use up the wait: the
+# awaited mail is the next one to arrive.
+MAX_EXAMINED = 120
 _CODE = re.compile(r'(?:(?:verification|security|confirmation|one.time)\s+(?:pass)?code|pass(?:code|word)(?:\s+for\s+[a-z ]{3,40})?|code(?:\s+(?:de\s+)?(?:v[ée]rification|confirmation|s[ée]curit[ée]))?|(?:bestätigungs|verifizierungs)[ -]?code|bestätigung|v[ée]rification|\botp\b)'
                    r'(?:\s+(?:is|est|ist|lautet))?[\s:=–—-]{1,12}([A-Z0-9]{4,8})\b', re.I)
 _PLAIN_URL = re.compile(r'https://[^\s<>"\']+', re.I)
@@ -344,7 +348,7 @@ def _text_parts(node, section=''):
 def _search(client, bound_url, started, examined, *, links_only=False, sign_in=False):
     since = started.astimezone(UTC) - SKEW
     domains = search_domains(bound_url)
-    if not domains or len(examined) >= MAX_MESSAGES:
+    if not domains or len(examined) >= MAX_EXAMINED:
         return None
     terms = [f'FROM "{domain}"' for domain in sorted(domains)]
     day = f'{since.day:02d}-{_MONTHS[since.month - 1]}-{since.year}'
@@ -354,7 +358,7 @@ def _search(client, bound_url, started, examined, *, links_only=False, sign_in=F
     parser = BytesParser(policy=policy.default)
     candidates = []
     uids = {item for item in rows[0].split() if re.fullmatch(rb'[0-9]{1,10}', item)} - examined
-    for uid in sorted(uids, key=int, reverse=True)[:MAX_MESSAGES - len(examined)]:
+    for uid in sorted(uids, key=int, reverse=True)[:MAX_MESSAGES]:
         examined.add(uid)
         status, data = client.uid('FETCH', uid, '(INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM)]<0.2048>)')
         meta, raw = _literal(data)
@@ -540,7 +544,7 @@ async def poll(address, bound_url, started, *, links_only=False, sign_in=False):
             return None, 'email_not_found'
         if result:
             return result, None
-        if links_only or len(examined) >= MAX_MESSAGES or loop.time() >= deadline:
+        if links_only or len(examined) >= MAX_EXAMINED or loop.time() >= deadline:
             return None, 'email_not_found'
         await asyncio.sleep(min(interval, max(0, deadline - loop.time())))
         if loop.time() >= deadline:

@@ -2,6 +2,8 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import asyncio
+
 import pytest
 from typer.testing import CliRunner
 
@@ -108,6 +110,31 @@ async def test_poll_does_not_fetch_same_message_twice(monkeypatch):
     assert await mail.poll(ADDRESS, POSTING, started) == (None, 'email_not_found')
     assert len(instances) >= 2
     assert sum(command[0] == 'FETCH' for client in instances for command in client.commands) == 3
+
+
+async def test_the_days_older_mails_from_the_same_platform_do_not_use_up_the_wait(monkeypatch):
+    """A platform mails for many employers under one domain. By the afternoon the day holds a dozen of its mails; the one
+    this run waits for arrives a few seconds after the first reading of the mailbox. The first reading used to spend the
+    whole budget on the older mails and the wait ended at once, "not found", before the mail came."""
+    started = datetime.now(UTC).replace(microsecond=0)
+    sender = 'no-reply@mail.employer.test'
+    messages = {str(n).encode(): (started - timedelta(hours=1, minutes=n), sender, 'Votre candidature a bien été reçue.')
+                for n in range(1, 13)}
+    instances = fake_imap(monkeypatch, messages=messages)
+    monkeypatch.setenv('JOBHUNT_MAIL_POLL_S', '0.2')
+    monkeypatch.setenv('JOBHUNT_MAIL_TIMEOUT_S', '3')
+
+    async def arrives():
+        await asyncio.sleep(0.5)
+        messages[b'13'] = (datetime.now(UTC), sender, f'Finalisez votre candidature : {LINK}')
+
+    late = asyncio.create_task(arrives())
+    result, status = await mail.poll(ADDRESS, POSTING, started)
+    await late
+    assert status is None and (result.kind, result.value) == ('link', LINK), status
+    # (and the older mails were looked at once, not at every reading)
+    looked = [command[1] for client in instances for command in client.commands if command[0] == 'FETCH' and 'INTERNALDATE' in command[2]]
+    assert len(looked) == len(set(looked)) == 13
 
 
 @pytest.mark.parametrize(('bound', 'candidate', 'allowed'), [
