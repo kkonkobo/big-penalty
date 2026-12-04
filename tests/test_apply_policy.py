@@ -370,3 +370,78 @@ def test_auto_candidates_respects_the_prepare_threshold_and_hides_expired(profil
     assert [j.title for j in policy.auto_candidates(profile.id)] == ["Stage A"]
     far = datetime.now(UTC) + timedelta(days=30)  # as if a month later: older than 14 days -> stale
     assert policy.auto_candidates(profile.id, now=far) == []
+
+
+# ------------------------------------------------------------------ cap per employer
+def sent_to(profile, master, tmp_path, company, n, *, start=0):
+    """`n` applications of the profile sent to `company` (each its own posting and CV)."""
+    for i in range(start, start + n):
+        job = make_job(profile, title=f"Poste envoyé {company} {i}", company=company, url=f"https://careers.envoi.test/{company}/{i}")
+        folder = tmp_path / f"sent-{job.id}"
+        folder.mkdir()
+        sent = cvs.auto_approve(make_app(profile, job, folder, master_hash=master.content_hash).id)
+        store.mark_submitted(sent.id, 1)
+
+
+def test_auto_candidates_go_round_by_round_across_employers(profile, master, tmp_path, monkeypatch):
+    monkeypatch.setattr(get_settings(), "apply_prepare_min_score", 60)
+    for n, score in enumerate([95, 94, 93], 1):
+        make_job(profile, title=f"Grande {n}", company="Grande", score=score, url=f"https://careers.grande.test/{n}")
+    make_job(profile, title="Filiale", company="Grande Filiale", score=92, url="https://careers.grande.test/9")
+    make_job(profile, title="Petite", company="Petite", score=70, url="https://careers.petite.test/1")
+    make_job(profile, title="Entamée", company="Entamée", score=90, url="https://careers.entamee.test/1")
+    sent_to(profile, master, tmp_path, "Entamée", 1)  # one application already there: its next one is a second turn
+    # every employer's first application before anybody's second one; score x freshness inside a round
+    assert [j.title for j in policy.auto_candidates(profile.id)] == ["Grande 1", "Petite", "Grande 2", "Entamée", "Grande 3",
+                                                                     "Filiale"]
+    monkeypatch.setattr(get_settings(), "apply_company_cap", 0)  # no cap, no rounds: score x freshness alone
+    assert [j.title for j in policy.auto_candidates(profile.id)] == ["Grande 1", "Grande 2", "Grande 3", "Filiale", "Entamée",
+                                                                     "Petite"]
+
+
+def test_auto_candidates_leave_out_the_employers_that_have_their_share(profile, master, tmp_path, monkeypatch):
+    monkeypatch.setattr(get_settings(), "apply_prepare_min_score", 60)
+    sent_to(profile, master, tmp_path, "Servie", 3)
+    make_job(profile, title="Encore une", company="Servie", score=99, url="https://careers.servie.test/1")
+    make_job(profile, title="Sa filiale", company="Servie Ingénierie", score=98, url="https://careers.servie.test/2")
+    make_job(profile, title="Ailleurs", company="Autre", score=61, url="https://careers.autre.test/1")
+    held: list = []
+    assert [j.title for j in policy.auto_candidates(profile.id, held=held)] == ["Ailleurs"]
+    assert [j.title for j in held] == ["Encore une", "Sa filiale"]
+    monkeypatch.setattr(get_settings(), "apply_company_cap", 4)  # the owner's setting: one more each
+    assert [j.title for j in policy.auto_candidates(profile.id)] == ["Ailleurs", "Encore une", "Sa filiale"]
+
+
+def test_cap_per_employer_blocks_the_automatic_send_only(profile, master, tmp_path, monkeypatch):
+    job = make_job(profile, title="Quatrième", company="Servie SAS", url="https://careers.servie.test/4")
+    app = cvs.auto_approve(make_app(profile, job, tmp_path, master_hash=master.content_hash).id)
+    sent_to(profile, master, tmp_path, "Servie", 2)
+    assert problems(app, job) == []  # two sent, the third may go
+    sent_to(profile, master, tmp_path, "Servie Défense", 1, start=2)  # a division counts with its group
+    assert problems(app, job) == ["plafond de 3 candidature(s) par entreprise sur 30 jours atteint"]
+    assert problems(app, job, "user") == []  # a send made by hand is never capped
+    elsewhere = make_job(profile, title="Ailleurs", company="Autre", url="https://careers.autre.test/1")
+    (tmp_path / "ailleurs").mkdir()
+    other = cvs.auto_approve(make_app(profile, elsewhere, tmp_path / "ailleurs", master_hash=master.content_hash).id)
+    assert problems(other, elsewhere) == []  # another employer is not concerned
+    monkeypatch.setattr(get_settings(), "apply_company_cap", 0)
+    assert problems(app, job) == []
+
+
+def test_cap_per_employer_counts_a_rolling_window_and_possible_sends_but_not_the_application_itself(profile, master, tmp_path,
+                                                                                                   monkeypatch):
+    job = make_job(profile, title="Suivante", company="Servie", url="https://careers.servie.test/9")
+    app = cvs.auto_approve(make_app(profile, job, tmp_path, master_hash=master.content_hash).id)
+    sent_to(profile, master, tmp_path, "Servie", 2)
+    run = astore.start_run(app.id, app.current_rev, "submit", "auto", out_dir)
+    astore.reserve_send(run.id, profile_id=profile.id, application_id=app.id, trigger="auto",
+                        role_key=policy.normalize_role(job.company, job.title), url_key="", daily_cap=99)
+    assert policy.EmployerSends(profile.id).to(job) == 2  # its own click is not a reason to stop it
+    assert not policy.employer_cap_reached(job)
+    sibling = make_job(profile, title="Autre poste", company="Servie", url="https://careers.servie.test/10")
+    assert policy.EmployerSends(profile.id).to(sibling) == 3  # two sent and one that may have been sent
+    assert policy.employer_cap_reached(sibling)
+    later = datetime.now(UTC) + timedelta(days=31)
+    assert policy.EmployerSends(profile.id, later).to(sibling) == 0 and not policy.employer_cap_reached(sibling, later)
+    monkeypatch.setattr(get_settings(), "apply_company_window_days", 60)
+    assert policy.employer_cap_reached(sibling, later)

@@ -219,3 +219,82 @@ async def test_old_style_resolver_never_gets_a_search_pass(monkeypatch):
     monkeypatch.setattr(origin, "resolve_origins", resolve)
     await pipeline._search_origins([job(80)], SourceContext(profile_id=1), pipeline.RunResult(run_id=1, profile_id=1), origin.SearchBudget(5))
     assert calls == []
+
+
+def employer_job(score, title, company, *, origin_url=None):
+    j = MergedJob.from_posting(posting(title=title, source_id=title, company=company))
+    j.score, j.origin_url = score, origin_url
+    return j
+
+
+async def test_search_pass_goes_where_an_application_can_follow(monkeypatch):
+    """Employers that already have their share of applications get no paid search; the others go round by round: nothing
+    sent and nothing ready to send first, one posting each, best score first inside a round."""
+    seen = []
+
+    async def resolve(postings, ctx, *, search=True, budget=None):
+        seen.extend(p.title for p in postings)
+        return postings
+
+    monkeypatch.setattr(origin, "resolve_origins", resolve)
+    monkeypatch.setattr("jobhunt.apply.store.sent_employers",
+                        lambda profile_id, since: [(900 + n, "Servie") for n in range(3)] + [(950, "Entamée")])
+
+    def jobs():
+        return [employer_job(99, "Servie encore", "Servie"), employer_job(98, "Filiale servie", "Servie Défense"),
+                employer_job(97, "Prête 1", "Prête", origin_url=CAREERS), employer_job(95, "Prête 2", "Prête"),
+                employer_job(94, "Entamée 2", "Entamée"), employer_job(90, "Grande 1", "Grande"),
+                employer_job(89, "Grande 2", "Grande"), employer_job(70, "Neuve", "Neuve")]
+
+    result = pipeline.RunResult(run_id=1, profile_id=1)
+    await pipeline._search_origins(jobs(), SourceContext(profile_id=1), result, origin.SearchBudget(50))
+    assert seen == ["Grande 1", "Neuve", "Prête 2", "Entamée 2", "Grande 2"] and result.origin_searched == 5
+
+    seen.clear()
+    monkeypatch.setattr(pipeline.get_settings(), "apply_company_cap", 0)  # no cap: best score first, as before
+    await pipeline._search_origins(jobs(), SourceContext(profile_id=1), result, origin.SearchBudget(50))
+    assert seen == ["Servie encore", "Filiale servie", "Prête 2", "Entamée 2", "Grande 1", "Grande 2", "Neuve"]
+
+
+async def test_free_resolution_keeps_served_employers_for_the_end(monkeypatch, profile):
+    seen = []
+
+    async def resolve(postings, ctx):
+        seen.extend(p.title for p in postings)
+        return postings
+
+    monkeypatch.setattr(origin, "resolve_origins", resolve)
+    monkeypatch.setattr("jobhunt.apply.store.sent_employers", lambda profile_id, since: [(900 + n, "Servie") for n in range(3)])
+    best = employer_job(None, "Stage systèmes embarqués programmation bas niveau C STM32", "Servie")
+    plain = employer_job(None, "Stage ingénieur", "Neuve")
+    context, result = SourceContext(profile_id=profile.id), pipeline.RunResult(run_id=1, profile_id=profile.id)
+    await pipeline._resolve_origins([best, plain], context, result, profile=profile)
+    assert seen == ["Stage ingénieur", "Stage systèmes embarqués programmation bas niveau C STM32"]
+
+    seen.clear()
+    monkeypatch.setattr(pipeline.get_settings(), "apply_company_cap", 0)  # most promising first, as before
+    for j in (best, plain):
+        j.extra.clear()
+    await pipeline._resolve_origins([best, plain], context, result, profile=profile)
+    assert seen == ["Stage systèmes embarqués programmation bas niveau C STM32", "Stage ingénieur"]
+
+
+async def test_search_pass_leaves_out_postings_no_source_shows_any_more(monkeypatch):
+    """A posting not seen for a week by sources that were checked since is refused by the automatic send: no paid search."""
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime(2026, 11, 20, tzinfo=UTC)
+    monkeypatch.setattr(pipeline.db, "now", lambda: now)
+    monkeypatch.setattr(pipeline.db, "recent_ok_runs", lambda profile_id, as_of=None: [(now - timedelta(hours=3), {"linkedin"})])
+    seen = []
+
+    async def resolve(postings, ctx, *, search=True, budget=None):
+        seen.extend(p.title for p in postings)
+        return postings
+
+    monkeypatch.setattr(origin, "resolve_origins", resolve)
+    gone, shown = employer_job(95, "Disparue", "Ancienne"), employer_job(70, "Visible", "Actuelle")
+    gone.last_seen, shown.last_seen = now - timedelta(days=8), now - timedelta(hours=2)
+    await pipeline._search_origins([gone, shown], SourceContext(profile_id=1), pipeline.RunResult(run_id=1, profile_id=1),
+                                   origin.SearchBudget(50))
+    assert seen == ["Visible"] and "origin_searched_at" not in gone.extra

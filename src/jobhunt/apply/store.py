@@ -1160,6 +1160,23 @@ def active_reservations(profile_id: int) -> list[dict]:
     return [{**dict(r), "created_at": _dt(r["created_at"])} for r in rows]
 
 
+def sent_employers(profile_id: int, since: datetime) -> list[tuple[int, str]]:
+    """(job id, company) of the profile's applications sent at/after `since`, or possibly sent since (a send attempt whose
+    reservation was not released): what the cap per employer counts."""
+    since = since if since.tzinfo else since.replace(tzinfo=UTC)
+    with connect() as c:
+        rows = c.execute(
+            "SELECT a.job_id, a.company, a.status, a.submitted_at, a.updated_at, (SELECT MAX(r.created_at) FROM"
+            " apply_reservations r WHERE r.application_id=a.id AND r.released_at IS NULL) AS reserved_at"
+            " FROM applications a WHERE a.profile_id=? AND a.company IS NOT NULL AND a.status != 'withdrawn'", (profile_id,)).fetchall()
+    out = []
+    for r in rows:
+        sent_at = _dt(r["submitted_at"] or r["updated_at"]) if r["status"] == "submitted" else _dt(r["reserved_at"])
+        if sent_at is not None and sent_at >= since:
+            out.append((int(r["job_id"]), r["company"]))
+    return out
+
+
 def has_unconfirmed_click(application_id: int, *, except_run_id: int | None = None) -> bool:
     """A run of the application reached a click (navigation or final) and its reservation was not released: the form MAY have
     been sent. `except_run_id`: ignore that run's own reservation (the run that is asking)."""
