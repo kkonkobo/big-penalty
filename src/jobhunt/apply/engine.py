@@ -31,6 +31,7 @@ from pydantic import BaseModel
 from jobhunt.apply import mail, trusting
 from jobhunt.apply.adapters import Attempt
 from jobhunt.apply.autonomous import (
+    UNTRUSTED_HOST,
     SUPERVISED_REQUIRED, _live_option, blocked_consent, decision as autonomous_decision, eeo_field, race_ethnicity_field,
 )
 from jobhunt.apply.destination import clean_text, clean_url, contains_verification_code, origin, posting_url
@@ -4309,6 +4310,13 @@ class _Run:
                         except (ManualField, ApplyError) as exc:
                             note_stop_reason(self.out_dir, f"click refused before dispatch ({role or 'none'}"
                                                            f"{', final' if final else ''}): {type(exc).__name__}: {exc}")
+                            if isinstance(exc, ApplyError) and str(exc) == UNTRUSTED_HOST:
+                                # The page itself is not the employer's, a recognized platform's or one reached from
+                                # them: said as it is (a blocked posting link), not as a send left to a person.
+                                host = urlparse(self.page.url).hostname or ""
+                                refused = self._end("blocked", f"Le formulaire est hébergé sur un site non reconnu : {host}")
+                                refused.untrusted_host = self._r(host)
+                                raise _DecisionHold(refused) from None
                             raise _DecisionHold(self._end("needs_human", SUPERVISED_REQUIRED)) from None
                     if trust and bound_account and role in ("login", "signup"):
                         self._watch_account_answers()

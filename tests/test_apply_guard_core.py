@@ -878,3 +878,38 @@ async def test_a_page_read_between_two_steps_is_read_again_not_taken_for_a_quest
     result = await service.run(app.id, mode="submit", trigger="user", headless=True, planner=ScriptedPlanner(plan))
     assert result.status == "submitted", (result.status, result.message, seen)
     assert "between" in seen and seen[-1] == "second" and paths(core, "/site") == ["/site/jobs/100/apply"]
+
+
+@pytest.mark.parametrize("target", ['target="_blank" rel="noopener noreferrer"', ""])
+async def test_the_employers_own_site_opened_from_the_posting_is_part_of_the_flow(core, profile, tmp_path, fast, target):
+    """The posting is published on a partner's page whose "Postuler" opens the employer's own careers site, on another
+    domain, in a new tab. That site was reached from the posting by a plain navigation: its "apply" button and its form are
+    the employer's flow. The click on that button was refused ("site non reconnu") and the run ended "à envoyer en mode
+    supervisé", because a tab opened without an opener was not counted as reached from the posting."""
+    core.html["/site/jobs/100"] = ('<title>Ingénieur</title><main><h1>Ingénieur systèmes embarqués</h1>'
+                                   f'<a href="https://forms.untrusted.test/job/100" {target}>Postuler</a></main>')
+    core.html["/untrusted/job/100"] = ('<title>Ingénieur</title><main><h1>Ingénieur systèmes embarqués</h1>'
+                                       '<a href="/job/100/apply">Postuler maintenant</a></main>')
+    core.html["/untrusted/job/100/apply"] = form_page("/job/100/apply")
+    _, app = approved(profile, tmp_path, f"{CAREERS}/jobs/100")
+    result = await send(app)
+    assert result.status == "submitted", (result.status, result.message)
+    assert [post["path"] for post in core.posts] == ["/untrusted/job/100/apply"]
+
+
+async def test_a_job_board_opened_from_the_posting_is_a_blocked_link_not_a_send_left_to_a_person(core, profile, tmp_path, fast, monkeypatch):
+    """The posting's "Postuler" opens a job board in a new tab: nothing of the candidate goes there. The run says so - the
+    link is unusable - instead of ending "à envoyer en mode supervisé", an ending the owner has ruled out."""
+    from jobhunt.apply import autonomous
+
+    board = autonomous.is_aggregator
+    monkeypatch.setattr(autonomous, "is_aggregator", lambda url: "forms.untrusted.test" in (url or "") or board(url))
+    core.html["/site/jobs/100"] = ('<title>Ingénieur</title><main><h1>Ingénieur systèmes embarqués</h1>'
+                                   '<a href="https://forms.untrusted.test/job/100" target="_blank" rel="noopener">Postuler</a></main>')
+    core.html["/untrusted/job/100"] = ('<title>Ingénieur</title><main><h1>Ingénieur systèmes embarqués</h1>'
+                                       '<a href="/job/100/apply">Postuler maintenant</a></main>')
+    core.html["/untrusted/job/100/apply"] = form_page("/job/100/apply")
+    _, app = approved(profile, tmp_path, f"{CAREERS}/jobs/100")
+    result = await send(app)
+    assert result.status == "blocked" and result.result.untrusted_host == "forms.untrusted.test", (result.status, result.message)
+    assert "supervis" not in result.message and not core.posts
