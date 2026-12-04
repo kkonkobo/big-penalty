@@ -13,7 +13,7 @@ from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Callable
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from pydantic import BaseModel
 
@@ -961,8 +961,21 @@ def _other_posting(url: str, other: str) -> bool:
     if get_settings().apply_hold_similar_roles or not url or not other:
         return False
     one, two = urlsplit(url), urlsplit(other)
-    return bool(one.hostname and one.hostname == two.hostname
-                and (one.path.rstrip("/"), one.query) != (two.path.rstrip("/"), two.query))
+    if one.hostname and one.hostname == two.hostname:
+        return (one.path.rstrip("/"), one.query) != (two.path.rstrip("/"), two.query)
+    # Two sites of the employer (its careers site and its platform space): each link carries the employer's own requisition
+    # number, in the same form, and the numbers differ. Links without such a number may still be one opening.
+    mine, theirs = _requisitions(one.path), _requisitions(two.path)
+    return bool(mine and theirs and not (mine & theirs) and {key[0] for key in mine} == {key[0] for key in theirs})
+
+
+# (an employer's requisition number as career sites write it in a posting's address: "R0342603", "JR10445333", "REQ-12345";
+# a trailing "-1" is the posting's edition, not another number)
+_REQUISITION = re.compile(r"(?<![A-Za-z0-9])(JR|REQ|R)[-_]?(\d{5,10})(?![0-9])", re.I)
+
+
+def _requisitions(path: str) -> set[tuple[str, str]]:
+    return {(prefix.upper(), number) for prefix, number in _REQUISITION.findall(unquote(path or ""))}
 
 
 def _potential_duplicates(conn, profile_id: int, application_id: int, canonical=None, *, target_digests=()) -> dict[int, bool]:

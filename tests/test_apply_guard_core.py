@@ -944,3 +944,19 @@ async def test_a_last_step_that_keeps_the_address_and_comes_answered_by_default_
     result = await service.run(app.id, mode="submit", trigger="user", headless=True, planner=ScriptedPlanner(plan))
     assert result.status == "submitted", (result.status, result.message, seen)
     assert seen[-1] == "third" and paths(core, "/site") == ["/site/jobs/100/step2", "/site/jobs/100/apply"]
+
+
+def test_two_links_that_carry_different_requisition_numbers_are_two_openings(monkeypatch):
+    """An employer publishes two internships with close titles, one seen on its careers site and one on its platform space.
+    Each link carries the employer's own requisition number and the numbers differ: two openings, not a possible double
+    send. The second one used to wait for a person's "ce n'est pas un doublon", which nobody gives in an automatic pass."""
+    site = "https://careers.example.test/fr/fr/job/R0342603/Stage-Ingenieur-DevOps-Cloud"
+    space = "https://exampleco.wd3.myworkdayjobs.com/Careers/job/Brest/STAGE---Ingenieur-DevOps_R0345122-1"
+    assert store._other_posting(site, space) and store._other_posting(space, site)
+    # the same number on both sites is one opening; so may be links that carry no such number, or numbers of two kinds
+    assert not store._other_posting(site, "https://exampleco.wd3.myworkdayjobs.com/Careers/job/Nice/Stage-DevOps-Cloud_R0342603-1")
+    assert not store._other_posting(site, "https://www.example.test/fr-fr/jobs/560604-fr_FR/")
+    assert not store._other_posting("https://careers.example.test/job/Paris-Stage-DevOps/1438348533/", "https://www.example.test/fr-fr/jobs/560604-fr_FR/")
+    assert not store._other_posting(site, "https://exampleco.wd3.myworkdayjobs.com/Careers/job/Brest/Stage_JR0345122")
+    monkeypatch.setattr(service.get_settings(), "apply_hold_similar_roles", True)  # (the owner's switch holds them again)
+    assert not store._other_posting(site, space)
