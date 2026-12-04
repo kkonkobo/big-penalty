@@ -2849,20 +2849,31 @@ class _Run:
         """After a click recorded as the send: the site moved to the NEXT step of the same application - the address keeps
         everything but its last segment (".../candidate" then ".../questions"), and the page asks required questions the
         clicked step did not show, one of them still unanswered, with no password, no error and no word of a receipt. The
-        clicked button ("update the profile and finish") only closed its step."""
+        clicked button ("update the profile and finish") only closed its step. A step that keeps the address counts too,
+        on stricter terms (see `same`): its questions may come answered by default."""
         here, there = urlparse(snap.url or ""), urlparse(getattr(self, "sent_url", "") or "")
         parent = there.path.rsplit("/", 1)[0]
-        if not (here.netloc and here.netloc == there.netloc and here.path != there.path and len(parent) > 1
-                and here.path.rsplit("/", 1)[0] == parent):
-            return False
-        if any(f.kind == "password" or f.error for f in inputs):
+        sibling = bool(here.netloc and here.netloc == there.netloc and here.path != there.path and len(parent) > 1
+                       and here.path.rsplit("/", 1)[0] == parent)
+        # ... or keeps its address altogether (".../questions" twice): then nothing of the clicked step is left on the page,
+        # which holds other required questions and its own button to send or go on
+        same = bool(here.netloc and (here.netloc, here.path) == (there.netloc, there.path))
+        if not (sibling or same) or any(f.kind == "password" or f.error for f in inputs):
             return False
         fresh = [f for f in inputs if f.required and (_norm(_label(f)), f.kind) not in before
                  and (_norm(_label(f)), f.kind) not in sent.fields]
-        if not fresh or not any(_is_empty(f) for f in fresh):
+        if not fresh:
+            return False
+        if sibling:
+            if not any(_is_empty(f) for f in fresh):
+                return False
+        elif (any((_norm(_label(f)), f.kind) in sent.fields for f in inputs)
+              or not any(f.kind in ("button", "link") and (SUBMIT_RE.search(_label(f)) or NEXT_OR_SEND_RE.search(fold(_label(f))))
+                         for f in snap.fields)):
             return False
         return not _Run._confirmed(snap, sent) and not confirmation_evidence(f"{snap.title} {snap.text}") and not re.search(
-            r"\bmerci\b|thank you|bien recu|successfully submitted", fold(snap.text[:4000]))
+            r"\bmerci\b|thank you|bien recu|(?:has been|have been|was|a bien ete|a ete|est bien) (?:successfully )?"
+            r"(?:received|submitted|sent|envoyee?|recue?|transmise?|enregistree?)|successfully submitted", fold(snap.text[:4000]))
 
     async def _submit_rejected(self, snap: PageSnapshot, *, silent: bool = False) -> bool:
         """The final click did not send the application: same page, the form we filled and its send button are still there,
