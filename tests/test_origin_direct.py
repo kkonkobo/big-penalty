@@ -120,9 +120,17 @@ async def test_board_link_to_the_employer_s_own_site_is_kept_when_only_a_browser
     ("https://careers.orbitex-aerospace.example/fr/job/4521/stage", httpx.Response(403), "refused"),
     ("https://careers.orbitex-aerospace.example/", httpx.Response(200, text=JS_SHELL), "not one posting"),
     ("https://jobs.another-site.example/fr/job/4521/stage", httpx.Response(200, text=JS_SHELL), "not the employer's host"),
+    ("https://careers.orbitex-aerospace.example/fr/job/4521/stage", "redirected", "redirected to another posting"),
 ])
 async def test_unreadable_page_is_not_kept_when_closed_refused_vague_or_elsewhere(tmp_path, apply_url, response, reason):
-    r = resolver_with(lambda request: response)
+    def handler(request):
+        if response != "redirected":
+            return response
+        other = "https://careers.orbitex-aerospace.example/fr/job/9000/autre-poste"
+        return httpx.Response(200, text=JS_SHELL) if str(request.url) == other else httpx.Response(302, headers={"location": other})
+
+    r = resolver_with(handler)
+    r.client = httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=False)
     r.cache = origin.DiskCache(tmp_path)
     r.enrich_from_page = AsyncMock(return_value=None)
     for step in ("probe_company", "discover_careers", "web_search"):
@@ -687,3 +695,12 @@ async def test_board_fetch_without_disk_cache_does_not_crash():
         assert await r.board_jobs(origin.BoardRef("greenhouse", "orbitex")) is not None or seen
     finally:
         await r.aclose()
+
+
+def test_a_redirect_keeps_the_posting_only_when_its_number_survives():
+    same = origin._same_posting_address
+    assert same("https://careers.orbitex.example/job/4521", "https://careers.orbitex.example/job/4521/")
+    assert same("https://careers.orbitex.example/job/4521", "https://careers.orbitex.example/fr/offres/4521-stage-ingenieur")
+    assert same("https://careers.orbitex.example/apply?jobId=4521", "https://careers.orbitex.example/fr/job/4521")
+    assert not same("https://careers.orbitex.example/job/4521", "https://careers.orbitex.example/job/9000")
+    assert not same("https://careers.orbitex.example/job/stage-ingenieur", "https://careers.orbitex.example/job/autre-poste")
