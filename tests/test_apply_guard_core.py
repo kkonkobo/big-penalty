@@ -913,3 +913,34 @@ async def test_a_job_board_opened_from_the_posting_is_a_blocked_link_not_a_send_
     result = await send(app)
     assert result.status == "blocked" and result.result.untrusted_host == "forms.untrusted.test", (result.status, result.message)
     assert "supervis" not in result.message and not core.posts
+
+
+async def test_a_last_step_that_keeps_the_address_and_comes_answered_by_default_is_still_to_send(core, profile, tmp_path, fast):
+    """Three steps under one address. The second ends on "Envoyer", which the plan clicks and the engine records as the
+    send; the site then shows a third step - other required questions, answered by default, and its own "Envoyer". That
+    is the application still to send, not a receipt that failed to come: the run used to stop "unconfirmed" there, twice."""
+    core.html["/site/jobs/100"] = """<title>Candidature</title><main><h1>Questions pour le poste</h1>
+      <form id="step" action="/jobs/100/step2" method="post" enctype="multipart/form-data">
+      <label for="name">Prénom</label><input id="name" name="first_name"><label for="cv">CV</label><input id="cv" type="file" name="cv">
+      <button>Envoyer</button></form></main><script>
+      document.getElementById('step').addEventListener('submit', (event) => { event.preventDefault();
+        fetch('/jobs/100/step2', {method: 'POST', body: new FormData(event.target)}).catch(() => {}).finally(() => {
+          document.querySelector('main').innerHTML = '<h1>Questions supplémentaires requises pour le poste</h1>'
+            + '<form action="/jobs/100/apply" method="post"><label for="heard">Comment avez-vous entendu parler de ce poste ? *</label>'
+            + '<select id="heard" name="heard" required><option selected>Site carrières</option><option>Autre</option></select>'
+            + '<label for="other">Si autre, veuillez préciser *</label><select id="other" name="other" required>'
+            + '<option selected>Non applicable</option><option>Salon</option></select><button>Envoyer</button></form>'; }); });</script>"""
+    seen = []
+
+    def plan(snapshot):
+        labels = {field.label for field in snapshot.fields}
+        seen.append("second" if "CV" in labels else "third")
+        if "CV" in labels:
+            return StepPlan(page_kind="form", actions=[act(snapshot, "Prénom", "fill", "first_name"), act(snapshot, "CV", "upload_cv", kind="file"),
+                                                       act(snapshot, "Envoyer", "click", role="next")])
+        return StepPlan(page_kind="form", actions=[act(snapshot, "Envoyer", "click", role="submit")])
+
+    _, app = approved(profile, tmp_path, f"{CAREERS}/jobs/100")
+    result = await service.run(app.id, mode="submit", trigger="user", headless=True, planner=ScriptedPlanner(plan))
+    assert result.status == "submitted", (result.status, result.message, seen)
+    assert seen[-1] == "third" and paths(core, "/site") == ["/site/jobs/100/step2", "/site/jobs/100/apply"]
