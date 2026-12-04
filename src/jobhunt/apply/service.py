@@ -403,11 +403,22 @@ def _distinct(ids: frozenset[int]) -> dict:
     return {"confirmed_distinct": ids} if ids else {}
 
 
+def _same_posting(job, started) -> bool:
+    """Is `job` still the posting the run started on, sent to the same place? What a search refreshes beside a run (the
+    last sighting, the score, the text, the dates) changes neither the application nor its destination."""
+    def key(j):
+        extra = j.extra if isinstance(j.extra, dict) else {}
+        return (j.id, j.profile_id, j.origin_url, j.origin_ats, json.dumps(extra.get("origin_resolution"), sort_keys=True, default=str),
+                dispatch_url(j.origin_url, j.extra, autonomous=True))
+
+    return key(job) == key(started)
+
+
 def _check_boundary(run_: ApplyRun, started_job, mode: Mode, trigger: str, *, reserved: bool = False,
                     confirmed_distinct: frozenset[int] = frozenset()):
     live = cvstore.get_application(run_.application_id)
     job = db.get_job(started_job.id)
-    if live is None or job is None or live.current_rev != run_.rev or job != started_job:
+    if live is None or job is None or live.current_rev != run_.rev or not _same_posting(job, started_job):
         raise ApplyError("La candidature ou la destination a changé.")
     problems = policy.submit_problems(live, job, trigger=trigger, run_id=run_.id if reserved else None,
                                       **_distinct(confirmed_distinct))

@@ -527,6 +527,23 @@ async def test_send_selected_with_the_lock_held_elsewhere_records_blocked_runs(p
 
 
 # ------------------------------------------------------------------ origin link / verifier / revisions
+async def test_a_search_that_refreshes_the_posting_during_the_run_does_not_block_the_click(profile, master, tmp_path, monkeypatch):
+    """A search running beside the pass sights the posting again: its last sighting, score and text move. Neither the
+    application nor its destination changed, yet the run was blocked with "la candidature ou la destination a changé"."""
+    job, app = new_app(profile, master, tmp_path, approve=True)
+    seen = []
+
+    async def hook(kw):
+        with db.connect() as c:
+            c.execute("UPDATE jobs SET last_seen=?, score=score-1, description=?, location=? WHERE id=?",
+                      ("2031-01-01T00:00:00+00:00", "Texte de l'annonce mis à jour.", "Toulouse", job.id))
+        seen.append(await kw["before_submit"]())
+
+    stub_adapter(monkeypatch, hook=hook)
+    await service.run(app.id, mode="submit", trigger="user", pool=FakePool())
+    assert seen == [[]]
+
+
 async def test_origin_link_changed_during_the_run_blocks_the_click(profile, master, tmp_path, monkeypatch):
     job, app = new_app(profile, master, tmp_path, approve=True)
     seen = []
