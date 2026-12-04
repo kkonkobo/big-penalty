@@ -1846,6 +1846,22 @@ def _closed_for_good(app_id: int) -> bool:
     return len(runs) == 2 and all(r.result is not None and r.result.diagnostic_code == "job_closed" for r in runs)
 
 
+DEAD_END_RUNS = 3
+
+
+def _dead_end(app_id: int) -> bool:
+    """The three latest runs of the application all ended on a page that offers nothing to act on (a link that is not the
+    posting, a posting that takes applications by e-mail, a page that no longer exists), without a click that could have
+    sent anything. Opening it a fourth time changes nothing and costs the pass its time: it is left aside.
+    JOBHUNT_APPLY_RETRY_DEAD_ENDS=1 tries them all again (after an engine change that may read such pages)."""
+    if os.environ.get("JOBHUNT_APPLY_RETRY_DEAD_ENDS", "").strip().lower() in ("1", "true", "yes", "on"):
+        return False
+    runs = apply_store.list_runs(app_id)[:DEAD_END_RUNS]
+    return len(runs) == DEAD_END_RUNS and all(
+        r.result is not None and r.result.diagnostic_code == "form_actions_missing" and r.submit_clicked_at is None
+        and r.nav_clicked_at is None for r in runs)
+
+
 async def _receipt_by_mail(app: Application, job, res: ApplyRun) -> bool:
     """The send click was made and the site showed no receipt page: when its acknowledgement arrives by mail (from the
     employer's or its platform's domain, since the click, naming this posting), the attempt is settled as sent - what a
@@ -1878,6 +1894,10 @@ async def _auto_one(app: Application, job, tag: str, summary: ApplySummary, emit
     if apply_store.requires_manual_retry(app.id):
         summary.waiting += 1
         emit(f"{tag} : en attente d'un envoi manuel après vérification")
+        return
+    if _dead_end(app.id):
+        summary.waiting += 1
+        emit(f"{tag} : laissée de côté (aucune action possible sur la page, {DEAD_END_RUNS} essais de suite)")
         return
     last = apply_store.last_run(app.id)
     if last is not None and last.status == "running" and last.pid and last.pid != os.getpid() and apply_store.pid_alive(last.pid):

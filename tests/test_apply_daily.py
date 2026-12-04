@@ -200,6 +200,27 @@ async def test_a_cv_the_content_checks_flag_is_approved_and_sent_once_the_owner_
     assert store.find_application(profile.id, unfit.id).status == "draft"
 
 
+async def test_a_page_that_offered_nothing_three_times_in_a_row_is_left_aside(env, profile, monkeypatch):
+    """A posting whose link leads to a page with nothing to act on (not the posting, applications by e-mail, a page that is
+    gone) failed the same way three times in a row: every pass opened it again - a dozen such pages took a third of a
+    pass. It is left aside; a different last outcome, fewer tries, or the owner's switch, and it is tried again."""
+    dead, twice, moved, ok = env.job(1, 95), env.job(2, 93), env.job(3, 91), env.job(4, 80)
+    apps = [env.draft(j) for j in (dead, twice, moved, ok)]
+    nothing = RunResult(status="failed", diagnostic_code="form_actions_missing")
+    for app, results in zip(apps, ([nothing] * 3, [nothing] * 2, [nothing, nothing, RunResult(status="failed", diagnostic_code="technical")], [])):
+        for result in results:
+            r = astore.start_run(app.id, 1, "submit", "auto", lambda rid: env.tmp / "r" / str(rid))
+            astore.finish_run(r.id, result)
+    monkeypatch.setattr(astore, "ENGINE_RETRY_EPOCH", "2099-01-01T00:00:00+00:00")  # (every earlier outcome may be retried)
+    s, lines = await daily(profile)
+    assert sorted(a for a, _ in env.runs) == sorted(a.id for a in apps[1:]), lines
+    assert any("laissée de côté" in line for line in lines)
+    env.runs.clear()
+    monkeypatch.setenv("JOBHUNT_APPLY_RETRY_DEAD_ENDS", "1")
+    await daily(profile)
+    assert apps[0].id in [a for a, _ in env.runs]
+
+
 async def test_paused_and_twice_failed_applications_are_not_relaunched(env, profile):
     paused, failed, ok = env.job(1, 95), env.job(2, 90), env.job(3, 80)
     pa, fa, _ = (env.draft(j) for j in (paused, failed, ok))
