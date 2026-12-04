@@ -27,6 +27,11 @@ HOSTS = {"careers.example.test": "/site", "exampleco.ats-fixture.test": "/ats", 
          "tracker.thirdparty.test": "/track", "forms.untrusted.test": "/untrusted"}
 
 
+# (a box some careers sites keep on every page: it says nothing about the form)
+WARNING_BOX = ('<div class="alert alert-warning" id="fraud"><p>Attention aux faux recruteurs et aux offres frauduleuses ! '
+               'Nos recruteurs ne demandent jamais de paiement.</p></div>')
+
+
 @pytest.fixture
 def core(server, monkeypatch, synthetic_ats):  # noqa: F811
     from patchright.async_api import Route
@@ -548,12 +553,14 @@ async def test_a_captcha_shown_after_the_site_received_the_send_keeps_the_send_o
     assert store.outstanding_attempt(app.id) is not None and len(paths(core, "/site")) == 1
 
 
-async def test_a_receipt_shown_over_the_same_page_counts_when_only_the_sites_search_box_is_left(core, profile, tmp_path, fast):
+@pytest.mark.parametrize("standing", ["", WARNING_BOX])
+async def test_a_receipt_shown_over_the_same_page_counts_when_only_the_sites_search_box_is_left(core, profile, tmp_path, fast, standing):
     """A form the site had already filled in is sent as it stands; the page keeps its address and its site-wide search box,
     the application's fields and button are gone and a notice says the application was sent. That is a receipt: the run is
-    a send, not an "unconfirmed" one that someone has to check."""
+    a send, not an "unconfirmed" one that someone has to check. A warning box the site keeps on every page ("beware of
+    fake recruiters") stood there before the send and is not the site's answer to it: it does not veto the receipt."""
     core.html["/site/jobs/100"] = (
-        '<title>Ingénieur systèmes embarqués</title><main><h1>Ingénieur systèmes embarqués</h1>'
+        '<title>Ingénieur systèmes embarqués</title><main><h1>Ingénieur systèmes embarqués</h1>' + standing +
         '<form id="search" action="/search"><label for="words">Mots clés</label><input id="words" name="q">'
         '<label for="contract">Type contrat</label><select id="contract" name="c"><option value="">Veuillez sélectionner</option>'
         '<option>Stage</option></select><label for="place">Localisation du poste</label><input id="place" name="place"></form>'
@@ -700,7 +707,8 @@ async def test_a_send_held_back_by_an_invisible_bot_check_is_a_challenge_pause(c
     assert not paths(core, "/site") and (store.outstanding_attempt(app.id) is None) is (status == "needs_human")
 
 
-async def test_a_form_that_comes_back_under_an_error_banner_was_refused_whatever_its_button_now_says(core, profile, tmp_path, fast):
+@pytest.mark.parametrize("standing", ["", WARNING_BOX])
+async def test_a_form_that_comes_back_under_an_error_banner_was_refused_whatever_its_button_now_says(core, profile, tmp_path, fast, standing):
     """The site answers the send with the same form under "there is a problem, check and try again", and its send button
     now reads otherwise: nothing was received. The send record is withdrawn and the form is corrected and sent again - the
     run used to be held as a possible send because the button's words had changed."""
@@ -713,7 +721,7 @@ async def test_a_form_that_comes_back_under_an_error_banner_was_refused_whatever
           const banner = document.createElement('div'); banner.setAttribute('role', 'alert');
           banner.textContent = 'Oups, il y a un problème. Veuillez vérifier toutes les informations avant de réessayer.';
           document.querySelector('main').prepend(banner);
-          event.target.querySelector('button').textContent = 'Envoyer de nouveau'; }); });</script>""")
+          event.target.querySelector('button').textContent = 'Envoyer de nouveau'; }); });</script>""" + standing)
 
     def plan(snapshot):
         again = any(field.kind == "button" and field.label == "Envoyer de nouveau" for field in snapshot.fields)
