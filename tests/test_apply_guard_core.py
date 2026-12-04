@@ -842,6 +842,31 @@ async def test_an_application_the_site_completes_through_a_mailed_link_is_confir
     assert store.outstanding_attempt(app.id) is None
 
 
+async def test_a_mailed_link_that_never_comes_is_said_in_the_trace(core, profile, tmp_path, fast, monkeypatch):
+    """The site asks to follow a mailed link and no such mail is found: the send stays unconfirmed, and the last step says
+    why the confirmation was given up, so the next reading of the run does not have to guess."""
+    from pathlib import Path
+
+    from jobhunt.apply import mail
+
+    core.html["/site/jobs/100"] = form_page("/jobs/100", """<script>
+      document.querySelector('form').addEventListener('submit', (event) => { event.preventDefault();
+        fetch('/jobs/100/apply', {method: 'POST', body: new FormData(event.target)}).catch(() => {}).finally(() => {
+          document.querySelector('main').innerHTML = '<h1>Vérifiez votre adresse e-mail</h1><p>Nous vous avons envoyé un e-mail. '
+            + "Veuillez cliquer sur le lien de vérification dans l'e-mail pour compléter la candidature.</p>"; }); });</script>""")
+
+    async def poll(address, bound_url, started, *, links_only=False, sign_in=False):
+        return None, "email_not_found"
+
+    monkeypatch.setattr(mail, "provider", lambda address: ("imap.example.test", 993))
+    monkeypatch.setattr(mail, "poll", poll)
+    _, app = approved(profile, tmp_path, f"{CAREERS}/jobs/100")
+    result = await send(app)
+    assert result.status != "submitted"
+    note = json.loads((Path(result.out_dir) / "failure-steps.json").read_text(encoding="utf-8"))[-1]["note"]
+    assert "candidature à confirmer par e-mail : aucun lien reçu (email_not_found)" in note, note
+
+
 async def test_a_page_read_between_two_steps_is_read_again_not_taken_for_a_question(core, profile, tmp_path, fast, monkeypatch):
     """A wizard on one address: after "Suivant" the button goes at once while the old fields stay until the next step has
     loaded. Read at that moment, the page holds no way on and the plan can only name the missing button. That is a page
