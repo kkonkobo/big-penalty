@@ -147,6 +147,8 @@ def workday_site(url: str, *, posting: bool = False) -> str | None:
     parts = parsed.path.removeprefix('/').removesuffix('/').split('/')
     if not all(re.fullmatch(_WORKDAY_SLUG, part) for part in parts):
         return None
+    if parts[1:2] == ['recruiting'] and re.fullmatch(_WORKDAY_LOCALE, parts[0], re.I):
+        parts = parts[1:]  # ("/en-US/recruiting/<tenant>/<site>/...": the same namespace, shown in a language)
     if parts[:1] == ['recruiting']:
         scope, rest = parts[:3], parts[3:]
         if len(scope) != 3 or not all(re.fullmatch(_WORKDAY_SEGMENT, part) for part in scope):
