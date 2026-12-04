@@ -733,10 +733,17 @@ async def _drive_generic(app, job, run_, *, trigger, pool, planner, llm, verifie
         """Core mode: the page moved (redirect, locale switch, script, click, new tab): rebind to it, whatever it is. A new
         landing on another trusted site before any input is also reserved (landing dedupe), never required to proceed."""
         nonlocal attempt
-        guard.page = tab
+        before, guard.page = guard.page, tab
         if tab.is_closed():
             return False
         url = tab.url.split("#", 1)[0]
+        if before is not None and before is not tab:
+            # A tab the run opened from the page it was on. The first navigation of such a tab can start before the
+            # browser hands its requests to the guard (a link that opens without an opener), so the route handler never
+            # saw it leave a trusted page: the destination joins the flow here, by the same rule (never a job board).
+            source = audience.document if before.is_closed() else before.url
+            if audience.trusted(source):
+                audience.extend_chain(url)
         if (not guard.refused and not audience.data_entered and audience.trusted(url) and not audience.write_recipient(url)):
             target = clean_url(url, navigation=True)
             if target and not attempt.landing_digest:
