@@ -2650,6 +2650,18 @@ def _apply(p: JobPosting, url: str | None, ats: str | None, conf: float, extra: 
     return p.model_copy(update=upd)
 
 
+def _employer_page_unread(p: JobPosting, page: Candidate) -> bool:
+    """The apply link a job board gave landed on the employer's own site (its host carries the employer's name, or is
+    the site the board names for it), at an address that points at one posting, and the page answered but shows nothing
+    to a plain fetch: such career sites draw the posting in the browser. The application's browser reads what this
+    fetch cannot, and the data can only go to the employer: the link is kept rather than thrown away. A page that says
+    the posting is closed, a redirect to somewhere else, a refusal or an anti-robot wall are still not accepted."""
+    evidence = page.evidence
+    return bool(evidence and evidence.state == "unresolved" and evidence.reason in ("no_posting_evidence", "no_verified_apply_target")
+                and _safe_origin_url(page.url) and not is_aggregator(page.url) and looks_like_posting(page.url)
+                and host_corroborated(page.url, p.company, p.company_website))
+
+
 async def _resolve_one(r: Resolver, p: JobPosting, *, use_cache: bool = True) -> JobPosting:
     return (await _resolve_traced(r, p, use_cache=use_cache)).posting
 
@@ -2705,7 +2717,13 @@ async def _resolve_traced(r: Resolver, p: JobPosting, *, use_cache: bool = True)
             u, v = d
             tracker = next((link for link in (p.apply_url, p.url) if link and _under(_host(link), "grnh.se", "equest.com")), None)
             page = await r.inspect_posting(p, tracker or u)
-            if page.evidence.state != "resolved":
+            if _employer_page_unread(p, page):
+                tlog(f"  page du site de l'entreprise illisible sans navigateur : lien conservé ({_host(page.url)})")
+                page.ats = "careers_site"
+                page.evidence = OriginEvidence("resolved", MIN_CONFIDENCE, "careers_site", frontend=page.evidence.frontend,
+                                               posting_url=page.url)
+                take(page.url, page.ats, MIN_CONFIDENCE, page, v)
+            elif page.evidence.state != "resolved":
                 extra = page
                 if v == "linkedin_offsite":
                     lead_url = clean_url(page.url) if _safe_origin_url(page.url) and not is_aggregator(page.url) else u

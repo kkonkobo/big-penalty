@@ -93,6 +93,47 @@ async def test_resolve_one_records_challenge_on_corroborated_host(tmp_path):
         await r.aclose()
 
 
+JS_SHELL = "<html><head><title>Carrières</title></head><body><div id='app'></div><script src='/main.js'></script></body></html>"
+
+
+async def test_board_link_to_the_employer_s_own_site_is_kept_when_only_a_browser_can_read_the_page(tmp_path):
+    """A career site that draws its postings in the browser answers a plain fetch with an empty shell. The link the
+    board gave is on the employer's own host and points at one posting: it is kept (lowest accepted confidence)."""
+    r = resolver_with(lambda request: httpx.Response(200, text=JS_SHELL))
+    r.cache = origin.DiskCache(tmp_path)
+    r.enrich_from_page = AsyncMock(return_value=None)
+    try:
+        p = posting(source="indeed", url="https://fr.indeed.com/viewjob?jk=1", company="Orbitex Aerospace",
+                    apply_url="https://careers.orbitex-aerospace.example/fr/job/4521/stage-ingenieur", apply_method="external")
+        res = await origin._resolve_traced(r, p)
+        assert res.posting.origin_url == p.apply_url and res.posting.origin_ats == "careers_site"
+        assert res.posting.origin_confidence == origin.MIN_CONFIDENCE and res.via == "direct_host"
+        assert res.posting.origin_resolution["state"] == "resolved"
+        job = MergedJob.from_posting(p)
+        assert job.apply_origin(res.posting) and job.origin_url == p.apply_url  # stored as the posting's employer link
+    finally:
+        await r.aclose()
+
+
+@pytest.mark.parametrize("apply_url,response,reason", [
+    ("https://careers.orbitex-aerospace.example/fr/job/4521/stage", httpx.Response(404, text="<h1>Offre introuvable</h1>"), "closed"),
+    ("https://careers.orbitex-aerospace.example/fr/job/4521/stage", httpx.Response(403), "refused"),
+    ("https://careers.orbitex-aerospace.example/", httpx.Response(200, text=JS_SHELL), "not one posting"),
+    ("https://jobs.another-site.example/fr/job/4521/stage", httpx.Response(200, text=JS_SHELL), "not the employer's host"),
+])
+async def test_unreadable_page_is_not_kept_when_closed_refused_vague_or_elsewhere(tmp_path, apply_url, response, reason):
+    r = resolver_with(lambda request: response)
+    r.cache = origin.DiskCache(tmp_path)
+    r.enrich_from_page = AsyncMock(return_value=None)
+    for step in ("probe_company", "discover_careers", "web_search"):
+        setattr(r, step, AsyncMock(return_value=None))
+    try:
+        p = posting(source="indeed", url="https://fr.indeed.com/viewjob?jk=1", apply_url=apply_url, apply_method="external")
+        assert (await origin._resolve_traced(r, p)).posting.origin_url is None, reason
+    finally:
+        await r.aclose()
+
+
 async def test_unrelated_host_is_still_refused_when_page_does_not_name_employer():
     def handler(request):
         return httpx.Response(200, text="<h1>Stage ingénieur systèmes embarqués</h1><p>Some other firm</p>")
