@@ -3088,17 +3088,25 @@ class _Run:
                 return ['Confirmation interrompue.']
             return []
 
+        def gave_up(why: str) -> bool:  # (each way out says so in the trace: an unconfirmed send must explain itself)
+            log.note += f"; candidature à confirmer par e-mail : {why}"
+            return False
+
         try:
             verification, code = await self.email_verification.poll()
             if code:
                 self.diagnostics.email = code
-            if not verification or verification.kind != 'link' or await still_current():
-                return False
+            if not verification:
+                return gave_up(f"aucun lien reçu ({code or 'boîte sans message'})")
+            if verification.kind != 'link':
+                return gave_up("le message ne porte pas de lien")
+            if await still_current():
+                return gave_up("arrêtée avant l'ouverture du lien" + ("" if self.page.is_closed() else " (contrôle d'envoi)"))
             self.secrets.add(verification.value)
             if not await self.email_verification.visit(self.page, verification.value, still_current):
-                return False
-        except Exception:
-            return False
+                return gave_up("lien non ouvert (autre site ou navigation refusée)")
+        except Exception as exc:
+            return gave_up(f"erreur ({type(exc).__name__})")
         self.diagnostics.email = 'email_link_used'
         log.note += "; candidature à confirmer par e-mail : lien suivi"
         loop = asyncio.get_running_loop()
