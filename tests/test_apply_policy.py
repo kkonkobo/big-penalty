@@ -445,3 +445,18 @@ def test_cap_per_employer_counts_a_rolling_window_and_possible_sends_but_not_the
     assert policy.EmployerSends(profile.id, later).to(sibling) == 0 and not policy.employer_cap_reached(sibling, later)
     monkeypatch.setattr(get_settings(), "apply_company_window_days", 60)
     assert policy.employer_cap_reached(sibling, later)
+
+
+# ------------------------------------------------------------------ job boards recognised as application platforms
+def test_a_posting_applied_to_on_apec_may_be_sent_and_any_other_board_page_may_not(profile, master, tmp_path, monkeypatch):
+    page = "https://www.apec.fr/candidat/recherche-emploi.html/emploi/detail-offre/170000001W"
+    job = make_job(profile, title="Poste sur APEC", company="Alpha", url=page)
+    app = cvs.auto_approve(make_app(profile, job, tmp_path, master_hash=master.content_hash).id)
+    assert policy._usable_origin(job) and problems(app, job) == []
+    assert [j.title for j in policy.auto_candidates(profile.id)] == ["Poste sur APEC"]
+    listing = make_job(profile, title="Page de recherche", company="Beta", url="https://www.apec.fr/candidat/recherche-emploi.html/emploi")
+    other = make_job(profile, title="Autre site d'annonces", company="Gamma", url="https://www.hellowork.com/fr-fr/emplois/1.html")
+    assert not policy._usable_origin(listing) and not policy._usable_origin(other)
+    monkeypatch.setattr(get_settings(), "apply_platforms", ())  # the owner's switch: APEC is a job board like the others
+    assert not policy._usable_origin(job) and policy.auto_candidates(profile.id) == []
+    assert problems(app, job) == ["le lien est celui d'un agrégateur, pas du site de l'entreprise"]

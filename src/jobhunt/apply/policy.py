@@ -17,7 +17,7 @@ from jobhunt.cv.store import Application
 from jobhunt.dedupe import MergedJob, canonical_url, normalize_company
 from jobhunt.employers import EmployerCounts, spread
 from jobhunt.freshness import MAX_JOB_AGE_DAYS, expired_by_runs, over_age_limit, start_of_today_paris
-from jobhunt.origin import MIN_CONFIDENCE, is_aggregator
+from jobhunt.origin import MIN_CONFIDENCE, apply_platform, is_aggregator
 from jobhunt.origin import normalize_title as _normalize_role_title
 
 CLOSED_JOB_STATUSES = {"rejected", "applied"}
@@ -34,7 +34,9 @@ def _is_http(url: str | None) -> bool:
 
 
 def _usable_origin(job: MergedJob) -> bool:
-    return _is_http(job.origin_url) and not is_aggregator(job.origin_url)
+    """A link the pass may open: the employer's site or its application platform, never a job board - except a posting
+    that takes the application on a board the owner recognised as an application platform (`origin.apply_platform`)."""
+    return _is_http(job.origin_url) and (not is_aggregator(job.origin_url) or bool(apply_platform(job.origin_url)))
 
 
 def _canon(url: str | None) -> str:
@@ -171,7 +173,7 @@ def _submit_problems(app: Application, job: MergedJob | None, *, trigger: Litera
         return ["offre introuvable pour ce profil"]
     if not _is_http(job.origin_url):
         out.append("pas de lien http(s) vers le site de l'entreprise")
-    elif is_aggregator(job.origin_url):
+    elif is_aggregator(job.origin_url) and not apply_platform(job.origin_url):
         out.append("le lien est celui d'un agrégateur, pas du site de l'entreprise")
     over = over_age_limit(job, s.apply_max_age_days, now)
     if over:

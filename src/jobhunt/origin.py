@@ -130,6 +130,40 @@ def is_aggregator(url: str | None) -> bool:
     return any(h == d or h.endswith("." + d) for d in aggregator_domains()) or is_tracker_pattern(url)
 
 
+# Job boards the owner recognised as application platforms: name -> (host, the address of one posting page there).
+_APPLY_PLATFORMS = {
+    "apec": ("apec.fr", re.compile(r"https://www\.apec\.fr/candidat/recherche-emploi\.html/emploi/detail-offre/[0-9A-Za-z]+")),
+}
+
+
+def apply_platform(url: str | None) -> str | None:
+    """Name of the job board ("apec") whose page this is, when the address is one posting there and the board is
+    switched on as an application platform (setting `apply_platforms`): the one case where a job board's page may be a
+    posting's link. None for every other address, the board's other pages included."""
+    from jobhunt.config import get_settings  # noqa: PLC0415
+
+    if not url:
+        return None
+    enabled = get_settings().apply_platforms
+    return next((name for name, (_, page) in _APPLY_PLATFORMS.items() if name in enabled and page.fullmatch(url)), None)
+
+
+def platform_of_host(host: str | None) -> str | None:
+    """Name of the switched-on application platform that owns `host` (the board's own site), else None."""
+    from jobhunt.config import get_settings  # noqa: PLC0415
+
+    host = (host or "").lower().removeprefix("www.")
+    enabled = get_settings().apply_platforms
+    return next((name for name, (domain, _) in _APPLY_PLATFORMS.items()
+                 if name in enabled and (host == domain or host.endswith("." + domain))), None)
+
+
+def platform_evidence(url: str) -> dict | None:
+    """The resolution record of a posting applied to on the board itself (`apply_platform`), else None."""
+    name = apply_platform(url)
+    return _resolution_data(OriginEvidence("resolved", 0.9, name, posting_url=url)) if name else None
+
+
 # --------------------------------------------------------------------------------------------
 # URL cleaning
 # --------------------------------------------------------------------------------------------

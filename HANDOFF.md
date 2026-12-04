@@ -117,6 +117,12 @@ uv run big-penalty apply accounts | accounts-export FILE | accounts-import FILE 
 - **Switches (all off by default)**: `JOBHUNT_APPLY_DAILY=1` = the daily run prepares CVs for fresh jobs scoring >= `JOBHUNT_APPLY_PREPARE_MIN_SCORE` (60)
   and auto-approves clean ones; `JOBHUNT_APPLY_AUTO=1` = it also SENDS those >= `JOBHUNT_APPLY_AUTO_MIN_SCORE` (60), at most `JOBHUNT_APPLY_DAILY_CAP` (10)
   per Paris day. Below the threshold an application waits on the "Envois" page for the user's OK ("Envoyer les N sélectionnées").
+- **Applying on a job board itself** (owner, 2026-12-04): `JOBHUNT_APPLY_PLATFORMS` (default `apec`; empty = none) names the boards
+  recognised as application platforms. APEC says per posting where it takes applications (`pipeline._apec_second_pass`,
+  `extra["apec_apply"]`): an outside address is followed like any board link; a posting applied to on APEC's own form gets its APEC page
+  as its link (`origin.apply_platform`, `origin_ats` "apec") and the generic engine applies there, in a lasting browser profile per
+  candidate (`browser-profiles/<profile>/apply-platform-apec`, seeded from the search's `apec` profile: the board's account and its
+  anti-robot clearance live there). Every other page of a job board is still never a posting's link.
 - **Cap per employer** (owner, 2026-12-04: applying again and again to the same company makes no sense, even for another role):
   the automatic pass sends at most `JOBHUNT_APPLY_COMPANY_CAP` (3) applications to one employer per `JOBHUNT_APPLY_COMPANY_WINDOW_DAYS` (30)
   rolling days; a group and its divisions count together (`jobhunt.employers`). The pass goes round by round (every employer's first

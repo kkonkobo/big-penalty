@@ -100,6 +100,11 @@ class Settings(BaseModel):
     # for "ce n'est pas un doublon", even when both postings have their own link on the same career site (default: two
     # links on one site are two openings and both are sent; the same posting is still never sent twice)
     apply_hold_similar_roles: bool = False
+    # Owner (2026-12-04): job boards recognised as application platforms. A posting that takes the application on the
+    # board's own form (APEC: `typeCandidature` EMAIL_ONLY / EMAIL_URL, see `pipeline._apec_second_pass`) gets its page on
+    # the board as its link, and the automatic pass applies there with one account per profile, like on an employer's
+    # site. JOBHUNT_APPLY_PLATFORMS: comma-separated names (known: apec); empty = none, such postings stay without a link.
+    apply_platforms: tuple[str, ...] = ("apec",)
     # Owner (2026-12-04): applying again and again to the same company makes no sense, even for another role.
     # JOBHUNT_APPLY_COMPANY_CAP: applications the automatic pass sends to one employer (a group and its divisions count
     # together, see `jobhunt.employers`) within JOBHUNT_APPLY_COMPANY_WINDOW_DAYS rolling days. The pass also goes round by
@@ -216,6 +221,8 @@ def get_settings() -> Settings:
         apply_retry_stale_pauses=env("JOBHUNT_APPLY_RETRY_PAUSES", "0").strip().lower() in ("1", "true", "yes", "on"),
         apply_host_pause=env("JOBHUNT_APPLY_HOST_PAUSE", "0").strip().lower() in ("1", "true", "yes", "on"),
         apply_hold_similar_roles=env("JOBHUNT_APPLY_HOLD_SIMILAR_ROLES", "0").strip().lower() in ("1", "true", "yes", "on"),
+        apply_platforms=tuple(dict.fromkeys(name.strip().lower() for name in env("JOBHUNT_APPLY_PLATFORMS", "apec").split(",")
+                                            if name.strip())),
         apply_company_cap=max(0, int(env("JOBHUNT_APPLY_COMPANY_CAP") or 3)),
         apply_company_window_days=max(1, int(env("JOBHUNT_APPLY_COMPANY_WINDOW_DAYS") or 30)),
         apply_max_age_days=int(env("JOBHUNT_APPLY_MAX_AGE_DAYS") or 14),
