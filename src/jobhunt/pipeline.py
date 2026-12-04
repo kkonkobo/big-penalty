@@ -283,6 +283,29 @@ def _origin_due(job: MergedJob) -> bool:
     return db.now() - attempted >= timedelta(days=3)
 
 
+def _employers_served(jobs: list[MergedJob], ctx: SourceContext, settings: Any, now: datetime) -> tuple[Any, Any] | None:
+    """(applications sent within the cap's window, postings ready to be sent) by employer, for the profile of the run;
+    None without a cap per employer (`apply_company_cap` = 0) or when the applications cannot be read."""
+    from jobhunt.employers import EmployerCounts  # noqa: PLC0415
+
+    profile_id = getattr(ctx, "profile_id", None) or next((j.profile_id for j in jobs if j.profile_id is not None), None)
+    if settings.apply_company_cap <= 0 or profile_id is None:
+        return None
+    try:
+        from jobhunt.apply.store import sent_employers  # noqa: PLC0415
+        from jobhunt.origin import is_aggregator  # noqa: PLC0415
+
+        sent = sent_employers(profile_id, now - timedelta(days=settings.apply_company_window_days))
+    except Exception as e:  # noqa: BLE001 - the search never fails because of the applications
+        log.warning("cap per employer unavailable for the origin search: %s", e)
+        return None
+    applied = {job_id for job_id, _ in sent}
+    floor = min(settings.apply_prepare_min_score, settings.apply_auto_min_score)
+    ready = EmployerCounts(j.company for j in jobs if is_http_url(j.origin_url) and not is_aggregator(j.origin_url)
+                           and j.status not in ("rejected", "applied") and j.id not in applied and (j.score or 0) >= floor)
+    return EmployerCounts(company for _, company in sent), ready
+
+
 def _supported_kwargs(fn: Callable[..., Any], **kw: Any) -> dict[str, Any]:
     """The keyword arguments `fn` accepts (resolvers swapped in by tests or older modules take (postings, ctx) only)."""
     try:
@@ -324,6 +347,10 @@ async def _resolve_origins(jobs: list[MergedJob], ctx: SourceContext, result: Ru
     if profile is not None:
         todo = [j for j in todo if j.origin_url or prefilter(profile, j) is None]
         todo.sort(key=lambda j: -keyword_score(profile, j).fit)  # most promising first: best partial results
+        served = _employers_served(jobs, ctx, get_settings(), db.now())
+        if served is not None:  # an employer that already has its share of applications waits behind all the others
+            cap = get_settings().apply_company_cap
+            todo.sort(key=lambda j: not j.origin_url and served[0].count(j.company) >= cap)
     chunks = [todo[i:i + ORIGIN_CHUNK] for i in range(0, len(todo), ORIGIN_CHUNK)]
     sem = asyncio.Semaphore(ORIGIN_CHUNKS_IN_FLIGHT)
     skipped = 0
@@ -360,12 +387,15 @@ async def _resolve_origins(jobs: list[MergedJob], ctx: SourceContext, result: Ru
     return jobs
 
 
-def _search_due(job: MergedJob, settings: Any, now: datetime) -> bool:
+def _search_due(job: MergedJob, settings: Any, now: datetime, runs: Any = ()) -> bool:
     """Worth a paid web search: no origin yet, scored at or above the apply threshold, young enough to be sent, still
-    open, and not already searched with the same inputs in the last `SEARCH_RETRY_AFTER`."""
-    from jobhunt.freshness import over_age_limit
+    open, not expired (`runs` = `db.recent_ok_runs`: a posting no source has shown for a week is refused by the automatic
+    send, its link would serve nothing), and not already searched with the same inputs in the last `SEARCH_RETRY_AFTER`."""
+    from jobhunt.freshness import expired_by_runs, over_age_limit
 
     if job.origin_url or job.status in ("rejected", "applied"):
+        return False
+    if runs and expired_by_runs(job, now, runs):
         return False
     if job.score is None or job.score < min(settings.apply_prepare_min_score, settings.apply_auto_min_score):
         return False
@@ -384,7 +414,10 @@ def _search_due(job: MergedJob, settings: Any, now: datetime) -> bool:
 async def _search_origins(jobs: list[MergedJob], ctx: SourceContext, result: RunResult, budget: Any, *,
                           persist: Callable[[], Any] | None = None, deadline: float | None = None) -> None:
     """Runs AFTER scoring: the full ladder, web search included, for the jobs `_search_due` keeps, best score first, a
-    chunk at a time until the run's paid search budget or `deadline` runs out (the rest waits for the next run)."""
+    chunk at a time until the run's paid search budget or `deadline` runs out (the rest waits for the next run).
+    With a cap per employer (`apply_company_cap` > 0) the search goes where an application can follow: the employers that
+    already have their share of applications are left out, and the others go round by round (an employer with nothing
+    sent and nothing ready to send first, one posting each), best score first inside a round."""
     try:
         mod = importlib.import_module("jobhunt.origin")
     except Exception:  # noqa: BLE001
@@ -394,7 +427,21 @@ async def _search_origins(jobs: list[MergedJob], ctx: SourceContext, result: Run
         return  # this resolver never defers its web search
     now = db.now()
     settings = get_settings()
-    todo = sorted((j for j in jobs if _search_due(j, settings, now)), key=lambda j: -(j.score or 0))
+    try:
+        runs = db.recent_ok_runs(ctx.profile_id, now)
+    except Exception:  # noqa: BLE001 - without the runs nothing is judged expired
+        runs = []
+    todo = sorted((j for j in jobs if _search_due(j, settings, now, runs)), key=lambda j: -(j.score or 0))
+    served = _employers_served(jobs, ctx, settings, now)
+    if served is not None:
+        from jobhunt.employers import spread  # noqa: PLC0415
+
+        sent, ready = served
+        wanted = [j for j in todo if sent.count(j.company) < settings.apply_company_cap]
+        if len(wanted) < len(todo):
+            log.info("origin web search: %d posting(s) left out, their employer already has %d application(s) in %d days",
+                     len(todo) - len(wanted), settings.apply_company_cap, settings.apply_company_window_days)
+        todo, _ = spread(wanted, lambda j: sent.count(j.company) + ready.count(j.company))
     for i in range(0, len(todo), ORIGIN_CHUNK):
         if (deadline is not None and time.monotonic() >= deadline) or not budget.available():
             result.errors.append(f"Recherche web des origines : {len(todo) - i} offre(s) reportée(s) au prochain lancement"
