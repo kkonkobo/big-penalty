@@ -555,6 +555,17 @@ def test_accounts_command_shows_the_state(mem):
     assert r.exit_code == 0 and "état" in r.output and "en attente" in r.output and "actif" in r.output
 
 
+def test_a_shared_workday_host_names_its_career_site_behind_a_language_prefix_too():
+    """"/en-US/recruiting/<tenant>/<site>/job/..." is the same career site as "/recruiting/<tenant>/<site>/...". Without
+    the namespace no account could be made there: the run stopped on "Create Account" with "mot de passe indisponible"."""
+    plain = "https://wd3.myworkdaysite.com/recruiting/acme/Careers/job/Lyon/Stage-systemes-embarques_R100/apply/applyManually"
+    localized = plain.replace("/recruiting/", "/en-US/recruiting/")
+    assert A.workday_site(plain) == A.workday_site(localized) == "recruiting:acme:Careers"
+    assert A.workday_site(localized.rsplit("/apply", 1)[0], posting=True) == "recruiting:acme:Careers"
+    assert A.workday_site("https://wd3.myworkdaysite.com/en-US/recruiting/acme") is None  # (no career site named)
+    assert A.workday_site("https://wd3.myworkdaysite.com/en-US/fr-FR/recruiting/acme/Careers") is None
+
+
 def test_workday_site_accepts_a_long_posting_slug():
     slug = "STAGE-2027-Commande-Controle-de-platine-motorises-et-des-hexapodes-du-service-de-metrologie--h-f-_JR10445537"
     url = f"https://tenant.wd3.myworkdayjobs.com/en-US/Career/job/Toulouse-Area/{slug}/apply/applyManually"
