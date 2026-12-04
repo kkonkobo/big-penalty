@@ -455,7 +455,7 @@ def test_a_posting_applied_to_on_apec_may_be_sent_and_any_other_board_page_may_n
     assert policy._usable_origin(job) and problems(app, job) == []
     assert [j.title for j in policy.auto_candidates(profile.id)] == ["Poste sur APEC"]
     listing = make_job(profile, title="Page de recherche", company="Beta", url="https://www.apec.fr/candidat/recherche-emploi.html/emploi")
-    other = make_job(profile, title="Autre site d'annonces", company="Gamma", url="https://www.hellowork.com/fr-fr/emplois/1.html")
+    other = make_job(profile, title="Autre site d'annonces", company="Gamma", url="https://www.cadremploi.fr/emploi/detail_offre?offreId=1")
     assert not policy._usable_origin(listing) and not policy._usable_origin(other)
     monkeypatch.setattr(get_settings(), "apply_platforms", ())  # the owner's switch: APEC is a job board like the others
     assert not policy._usable_origin(job) and policy.auto_candidates(profile.id) == []

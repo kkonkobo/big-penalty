@@ -143,7 +143,8 @@ def test_only_a_posting_page_of_a_switched_on_board_is_an_application_platform(m
     assert origin.apply_platform(page) == "apec" and origin.is_aggregator(page)  # still a job board for everything else
     assert origin.apply_platform("https://www.apec.fr/candidat/recherche-emploi.html/emploi") is None
     assert origin.apply_platform(page + "/../../autre") is None and origin.apply_platform(page.replace("https", "http")) is None
-    assert origin.apply_platform("https://www.hellowork.com/fr-fr/emplois/1.html") is None and origin.apply_platform(None) is None
+    assert origin.apply_platform("https://www.hellowork.com/fr-fr/emplois/1.html") == "hellowork"
+    assert origin.apply_platform("https://www.cadremploi.fr/emploi/detail_offre?offreId=1") is None and origin.apply_platform(None) is None
     assert origin.platform_of_host("www.apec.fr") == "apec" and origin.platform_of_host("careers.acme-aero.example") is None
     assert origin.platform_evidence(page)["state"] == "resolved" and origin.platform_evidence(page)["ats"] == "apec"
     monkeypatch.setattr(get_settings(), "apply_platforms", ())  # the owner's switch
@@ -184,6 +185,9 @@ async def test_postings_applied_to_on_apec_get_their_apec_page_as_their_link(mon
     assert either_site.origin_url == "https://careers.acme-aero.example/job/3"  # the employer's own page wins when it is found
     assert outside.origin_url is None  # only an outside board: nothing to apply to on APEC
     assert result.apec_platform_links == 3
+    # ... but that outside board is Hellowork, whose form stands on the posting page: the address APEC gave is the link
+    assert pipeline._board_form_links(jobs, result) and result.board_form_links == 1
+    assert outside.origin_url == "https://www.hellowork.com/fr-fr/emplois/4.html" and outside.origin_ats == "hellowork"
 
     # the links survive the next free resolution, and no pass touches APEC when the board is switched off
     kept = [job.origin_url for job in jobs]
@@ -193,3 +197,36 @@ async def test_postings_applied_to_on_apec_get_their_apec_page_as_their_link(mon
     later = apec_job("170000006W", 90, "Zeta", apec_apply="EMAIL_ONLY")
     assert await pipeline._apec_second_pass([later], SimpleNamespace(browser=None, profile_id=1), result) is False
     assert later.origin_url is None
+
+
+def test_a_hellowork_posting_without_an_employer_link_is_applied_to_from_its_page(monkeypatch):
+    from jobhunt import origin, pipeline
+    from jobhunt.dedupe import MergedJob
+    from pipeline_fakes import posting
+
+    def hw(num, score, **updates):
+        job = MergedJob.from_posting(posting("hellowork", f"hw-{num}", title=f"Poste {num}", company=f"Société {num}").model_copy(
+            update={"url": f"https://www.hellowork.com/fr-fr/emplois/{num}.html?utm_source=x", "apply_method": "platform"}))
+        job.score = score
+        for key, value in updates.items():
+            setattr(job, key, value)
+        return job
+
+    monkeypatch.setattr(pipeline.get_settings(), "apply_prepare_min_score", 60)
+    monkeypatch.setattr(pipeline.get_settings(), "apply_auto_min_score", 60)
+    plain, low, done = hw(1, 80), hw(2, 40), hw(3, 90, status="applied")
+    linked = hw(4, 90, origin_url="https://careers.acme-aero.example/job/4")
+    elsewhere = MergedJob.from_posting(posting("jobijoba", "9", company="Autre"))
+    elsewhere.score = 90
+    result = pipeline.RunResult(run_id=0, profile_id=1)
+    assert pipeline._board_form_links([plain, low, done, linked, elsewhere], result) and result.board_form_links == 1
+    assert plain.origin_url == "https://www.hellowork.com/fr-fr/emplois/1.html" and plain.origin_ats == "hellowork"
+    assert plain.origin_confidence == 0.9 and plain.extra["origin_resolution"]["state"] == "resolved"
+    assert low.origin_url is None and done.origin_url is None and elsewhere.origin_url is None
+    assert linked.origin_url == "https://careers.acme-aero.example/job/4"  # the employer's own page stays
+    assert origin.apply_platform("https://www.hellowork.com/fr-fr/emplois/recherche.html") is None
+    assert origin.apply_platform("https://www.hellowork.com/fr-fr/entreprises/acme-1.html") is None
+
+    monkeypatch.setattr(pipeline.get_settings(), "apply_platforms", ("apec",))  # Hellowork switched off
+    other = hw(5, 80)
+    assert pipeline._board_form_links([other], result) is False and other.origin_url is None

@@ -122,7 +122,10 @@ uv run big-penalty apply accounts | accounts-export FILE | accounts-import FILE 
   `extra["apec_apply"]`): an outside address is followed like any board link; a posting applied to on APEC's own form gets its APEC page
   as its link (`origin.apply_platform`, `origin_ats` "apec") and the generic engine applies there, in a lasting browser profile per
   candidate (`browser-profiles/<profile>/apply-platform-apec`, seeded from the search's `apec` profile: the board's account and its
-  anti-robot clearance live there). Every other page of a job board is still never a posting's link.
+  anti-robot clearance live there). Hellowork's form stands on every posting page (it takes the application, or hands the candidate
+  over to the recruiter's site): a Hellowork posting without an employer link gets its Hellowork page as its link
+  (`pipeline._board_form_links`), also when APEC named that page as the place to apply. Every other page of a job board is still
+  never a posting's link.
 - **Cap per employer** (owner, 2026-12-04: applying again and again to the same company makes no sense, even for another role):
   the automatic pass sends at most `JOBHUNT_APPLY_COMPANY_CAP` (3) applications to one employer per `JOBHUNT_APPLY_COMPANY_WINDOW_DAYS` (30)
   rolling days; a group and its divisions count together (`jobhunt.employers`). The pass goes round by round (every employer's first

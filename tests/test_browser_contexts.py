@@ -153,5 +153,7 @@ def test_applications_on_a_job_board_use_a_lasting_profile_seeded_from_the_searc
     assert (own / "Default" / "Network" / "Cookies").read_bytes() == b"signed in"
     assert pool.seed_platform_profile(2, "apply-platform-apec") is False  # nothing to copy for a profile that never searched
     assert pool.seed_platform_profile(1, "apply-auto-www.apec.fr") is False
+    assert browser.apply_site("www.hellowork.com") == "apply-platform-hellowork"
+    assert pool.seed_platform_profile(1, "apply-platform-hellowork") is False  # no search profile there: it starts empty
     monkeypatch.setattr(get_settings(), "apply_platforms", ())
     assert browser.apply_site("www.apec.fr") == "apply-auto-www.apec.fr"
