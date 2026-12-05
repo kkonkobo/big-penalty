@@ -132,3 +132,26 @@ def test_the_focus_guard_is_one_detached_script_and_can_be_switched_off(monkeypa
     monkeypatch.delenv("JOBHUNT_FORCE_HEADLESS")
     browser.keep_focus()
     assert len(started) == 1
+
+
+def test_applications_on_a_job_board_use_a_lasting_profile_seeded_from_the_search_one(tmp_path, monkeypatch):
+    from jobhunt import browser
+    from jobhunt.config import get_settings
+
+    assert browser.apply_site("www.apec.fr") == "apply-platform-apec"
+    assert browser.apply_site("careers.acme-aero.example") == "apply-auto-careers.acme-aero.example"
+    pool = browser.BrowserPool()
+    search = pool.profile_dir(1, "apec") / "Default"
+    (search / "Network").mkdir(parents=True)
+    (search / "Network" / "Cookies").write_bytes(b"clearance")
+    (pool.profile_dir(1, "apec") / "SingletonLock").write_text("held by the search's browser")
+    assert pool.seed_platform_profile(1, "apply-platform-apec") is True
+    own = pool.profile_dir(1, "apply-platform-apec")
+    assert (own / "Default" / "Network" / "Cookies").read_bytes() == b"clearance" and not (own / "SingletonLock").exists()
+    (own / "Default" / "Network" / "Cookies").write_bytes(b"signed in")  # the board's account lives here from now on
+    assert pool.seed_platform_profile(1, "apply-platform-apec") is False
+    assert (own / "Default" / "Network" / "Cookies").read_bytes() == b"signed in"
+    assert pool.seed_platform_profile(2, "apply-platform-apec") is False  # nothing to copy for a profile that never searched
+    assert pool.seed_platform_profile(1, "apply-auto-www.apec.fr") is False
+    monkeypatch.setattr(get_settings(), "apply_platforms", ())
+    assert browser.apply_site("www.apec.fr") == "apply-auto-www.apec.fr"

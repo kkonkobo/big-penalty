@@ -17,6 +17,7 @@ import logging
 import os
 import random
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -168,6 +169,18 @@ class DomainPacer:
             self._last[dom] = time.monotonic()
 
 
+PLATFORM_SITE_PREFIX = "apply-platform-"  # applications on a job board itself: a lasting profile, see `seed_platform_profile`
+
+
+def apply_site(host: str) -> str:
+    """Browser profile of an automatic application on `host`: a fresh one per application (`apply-auto-<host>`), except on
+    a job board recognised as an application platform, where the candidate's lasting profile for that board is used."""
+    from jobhunt.origin import platform_of_host  # noqa: PLC0415
+
+    board = platform_of_host(host)
+    return f"{PLATFORM_SITE_PREFIX}{board}" if board else f"apply-auto-{host}"
+
+
 class BrowserPool:
     def __init__(self, settings: Settings | None = None, *, headless: bool | None = None):
         self.settings = settings or get_settings()
@@ -194,11 +207,32 @@ class BrowserPool:
         d.mkdir(parents=True, exist_ok=True)
         return d
 
+    def seed_platform_profile(self, profile_id: int, site: str) -> bool:
+        """`apply-platform-<board>`: applications made on a job board itself keep ONE lasting browser profile per candidate
+        (the board's account stays signed in, and its anti-robot clearance stays valid), separate from the profile the
+        search uses there so that a search and a pass never fight over one folder. On first use it starts as a copy of the
+        search's profile for that board (`<board>`), which already holds the clearance. True when a copy was made."""
+        board = site.removeprefix(PLATFORM_SITE_PREFIX)
+        source = self.settings.browser_profiles_dir / str(profile_id) / board
+        target = self.settings.browser_profiles_dir / str(profile_id) / site
+        cookies = ("Default/Cookies", "Default/Network/Cookies")
+        if not site.startswith(PLATFORM_SITE_PREFIX) or any((target / path).is_file() for path in cookies) \
+                or not any((source / path).is_file() for path in cookies):
+            return False
+        try:
+            shutil.copytree(source, target, dirs_exist_ok=True, symlinks=False,
+                            ignore=shutil.ignore_patterns("Singleton*", "LOCK", "lockfile", "*.lock", "RunningChromeVersion"))
+        except (OSError, shutil.Error) as error:  # a file the search's browser holds: the profile starts with what was copied
+            log.info("platform profile %s copied in part: %s", site, type(error).__name__)
+        return True
+
     async def context(self, profile_id: int, site: str, headless: bool | None = None) -> BrowserContext:
         async with self._lock:
             key = (profile_id, site)
             if key in self._contexts:
                 return self._contexts[key]
+            if site.startswith(PLATFORM_SITE_PREFIX):
+                await asyncio.to_thread(self.seed_platform_profile, profile_id, site)
             if self._pw is None:
                 self._pw = await async_playwright().start()
             headless = True if os.environ.get("JOBHUNT_FORCE_HEADLESS", "").strip() == "1" else (

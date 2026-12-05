@@ -87,6 +87,7 @@ async def test_second_pass_asks_apec_where_to_apply_and_follows_the_outside_link
     monkeypatch.setattr(origin, "resolve_origins", fake_resolve)
     monkeypatch.setattr(pipeline.get_settings(), "apply_prepare_min_score", 60)
     monkeypatch.setattr(pipeline.get_settings(), "apply_auto_min_score", 60)
+    monkeypatch.setattr(pipeline.get_settings(), "apply_platforms", ())  # applying on APEC itself has its own test below
     outside, on_apec, gone, board = (apec_job("1W", 90, "ACME Aero"), apec_job("2W", 85, "Beta"), apec_job("3W", 80, "Gamma"),
                                      apec_job("4W", 75, "Delta"))
     low, known = apec_job("5W", 40, "Epsilon"), apec_job("6W", 95, "Zeta", apec_apply="EMAIL_ONLY")
@@ -123,7 +124,72 @@ async def test_second_pass_needs_a_run_where_apec_answered(monkeypatch):
         raise AssertionError("APEC must not be asked")
 
     monkeypatch.setattr(ApecSource, "apply_targets", never)
+    monkeypatch.setattr(pipeline.get_settings(), "apply_platforms", ())
     result = pipeline.RunResult(run_id=0, profile_id=1)
     assert await pipeline._apec_second_pass([apec_job("1W", 90, "ACME Aero")], SimpleNamespace(browser=object(), profile_id=1), result) is False
     result.sources_ok = ["apec"]
     assert await pipeline._apec_second_pass([apec_job("1W", 90, "ACME Aero")], SimpleNamespace(browser=None, profile_id=1), result) is False
+
+
+# ------------------------------------------------------------------ applying on APEC itself
+APEC_PAGE = "https://www.apec.fr/candidat/recherche-emploi.html/emploi/detail-offre/{num}"
+
+
+def test_only_a_posting_page_of_a_switched_on_board_is_an_application_platform(monkeypatch):
+    from jobhunt import origin
+    from jobhunt.config import get_settings
+
+    page = APEC_PAGE.format(num="170000001W")
+    assert origin.apply_platform(page) == "apec" and origin.is_aggregator(page)  # still a job board for everything else
+    assert origin.apply_platform("https://www.apec.fr/candidat/recherche-emploi.html/emploi") is None
+    assert origin.apply_platform(page + "/../../autre") is None and origin.apply_platform(page.replace("https", "http")) is None
+    assert origin.apply_platform("https://www.hellowork.com/fr-fr/emplois/1.html") is None and origin.apply_platform(None) is None
+    assert origin.platform_of_host("www.apec.fr") == "apec" and origin.platform_of_host("careers.acme-aero.example") is None
+    assert origin.platform_evidence(page)["state"] == "resolved" and origin.platform_evidence(page)["ats"] == "apec"
+    monkeypatch.setattr(get_settings(), "apply_platforms", ())  # the owner's switch
+    assert origin.apply_platform(page) is None and origin.platform_of_host("www.apec.fr") is None
+    assert origin.platform_evidence(page) is None
+
+
+async def test_postings_applied_to_on_apec_get_their_apec_page_as_their_link(monkeypatch):
+    from types import SimpleNamespace
+
+    from jobhunt import origin, pipeline
+    from jobhunt.sources.apec import ApecSource
+
+    async def fake_targets(self, numbers, ctx):
+        return {"170000001W": {"type": "EMAIL_ONLY", "url": None, "closed": False},
+                "170000002W": {"type": "EMAIL_URL", "url": "https://www.hellowork.com/fr-fr/emplois/2.html", "closed": False},
+                "170000003W": {"type": "EMAIL_URL", "url": "https://careers.acme-aero.example/job/3", "closed": False},
+                "170000004W": {"type": "URL_ONLY", "url": "https://www.hellowork.com/fr-fr/emplois/4.html", "closed": False}}
+
+    async def fake_resolve(postings, ctx, *, search=True):
+        return [p.model_copy(update={"origin_url": p.apply_url, "origin_ats": "careers_site", "origin_confidence": 0.9})
+                if "acme-aero" in p.apply_url else p for p in postings]
+
+    monkeypatch.setattr(ApecSource, "apply_targets", fake_targets)
+    monkeypatch.setattr(origin, "resolve_origins", fake_resolve)
+    monkeypatch.setattr(pipeline.get_settings(), "apply_prepare_min_score", 60)
+    monkeypatch.setattr(pipeline.get_settings(), "apply_auto_min_score", 60)
+    form, either_board, either_site, outside = (apec_job("170000001W", 90, "Alpha"), apec_job("170000002W", 85, "Beta"),
+                                                apec_job("170000003W", 80, "ACME Aero"), apec_job("170000004W", 75, "Delta"))
+    earlier = apec_job("170000005W", 70, "Epsilon", apec_apply="EMAIL_ONLY")  # answered by a run before APEC was switched on
+    result = pipeline.RunResult(run_id=0, profile_id=1)
+    result.sources_ok = ["apec"]
+    jobs = [form, either_board, either_site, outside, earlier]
+    assert await pipeline._apec_second_pass(jobs, SimpleNamespace(browser=object(), profile_id=1), result)
+    for job in (form, either_board, earlier):  # the APEC form is where they are applied to
+        assert job.origin_url == job.sightings[0].url and job.origin_ats == "apec" and job.origin_confidence == 0.9
+        assert job.extra["origin_resolution"]["state"] == "resolved" and job.extra["origin_date_checked"]
+    assert either_site.origin_url == "https://careers.acme-aero.example/job/3"  # the employer's own page wins when it is found
+    assert outside.origin_url is None  # only an outside board: nothing to apply to on APEC
+    assert result.apec_platform_links == 3
+
+    # the links survive the next free resolution, and no pass touches APEC when the board is switched off
+    kept = [job.origin_url for job in jobs]
+    await pipeline._resolve_origins(jobs, SimpleNamespace(profile_id=1), pipeline.RunResult(run_id=0, profile_id=1))
+    assert [job.origin_url for job in jobs] == kept
+    monkeypatch.setattr(pipeline.get_settings(), "apply_platforms", ())
+    later = apec_job("170000006W", 90, "Zeta", apec_apply="EMAIL_ONLY")
+    assert await pipeline._apec_second_pass([later], SimpleNamespace(browser=None, profile_id=1), result) is False
+    assert later.origin_url is None

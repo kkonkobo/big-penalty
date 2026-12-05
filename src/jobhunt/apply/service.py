@@ -43,7 +43,7 @@ from jobhunt.apply.store import ApplyRun
 from jobhunt.apply.supervised import FillPreview, Session, UNAVAILABLE, local_bridge, require_posting
 from jobhunt.apply.types import DispatchDiagnostics, FilledField, Mode, Question, RunResult
 from jobhunt.apply.unattended import handoff_result
-from jobhunt.browser import BrowserPool, BuiltinDisplayUnavailable
+from jobhunt.browser import BrowserPool, BuiltinDisplayUnavailable, apply_site
 from jobhunt.config import get_settings
 from jobhunt.cv import service as cvs
 from jobhunt.cv import store as cvstore
@@ -772,7 +772,7 @@ async def _drive_generic(app, job, run_, *, trigger, pool, planner, llm, verifie
 
     diagnostics.control = "navigation"
     entry_advisor = None if browser_adapter else advisor_for(planner, llm)
-    async with pool.page(app.profile_id, f"apply-auto-{attempt.host}") as page:
+    async with pool.page(app.profile_id, apply_site(attempt.host)) as page:
         await guard.install(page)
         async def open_apply_core(tab, *, require_posting):
             """Core mode: look for the application entry, never stop for not finding or proving one (the engine goes on from the
@@ -1663,7 +1663,7 @@ async def resume_email(profile_id: int | None = None, *, pool=None, _lock_held: 
                         break
                     continue
                 try:
-                    browser = await shared.get().context(pid, f'apply-auto-{_host(scope)}', headless=True)
+                    browser = await shared.get().context(pid, apply_site(_host(scope)), headless=True)
                 except Exception:
                     continue
                 if await mail.open_link(browser, scope, verification.value, recheck) and not await recheck():
