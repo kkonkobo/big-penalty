@@ -10,6 +10,11 @@ pages by replaying that body with a new `pagination.startIndex` from inside the 
 cookie lives in the persistent browser profile: run `jobhunt login apec` once, solve the CAPTCHA by hand,
 and later runs go through. We never attempt to solve the CAPTCHA automatically.
 
+How a posting takes applications is not in the search results: the offer service answers it per posting, with
+`typeCandidature` (URL_ONLY: on an outside site, EMAIL_ONLY: on APEC's own form, EMAIL_URL: either) and, for an outside
+site, `adresseUrlCandidature`. `apply_targets` reads it for the postings worth applying to (see
+`pipeline._apec_second_pass`), from inside one page of the site like the paging of the search.
+
 NOTE: could not be verified end-to-end against the live site from the build machine (CAPTCHA wall); response
 parsing is defensive (several field aliases) and covered by an offline fixture that mirrors the documented
 payload shape.
@@ -45,6 +50,26 @@ _REPLAY_JS = """async ([url, body]) => {
   const r = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json', 'Accept': 'application/json'}, body});
   return {status: r.status, text: await r.text()};
 }"""
+
+
+_DETAIL_JS = """async (num) => {
+  const r = await fetch('/cms/webservices/offre/public?numeroOffre=' + encodeURIComponent(num), {headers: {'Accept': 'application/json'}});
+  return {status: r.status, text: await r.text()};
+}"""
+APPLY_GAP_S = 1.2  # between two postings asked to the offer service
+
+
+def apply_target(status: Any, detail: Any) -> dict[str, Any] | None:
+    """How one posting takes applications, from the offer service's answer: {"type": URL_ONLY | EMAIL_ONLY | EMAIL_URL |
+    None, "url": the outside address or None, "closed": the posting is gone}. None when the answer says nothing."""
+    if status in (404, 410):
+        return {"type": None, "url": None, "closed": True}
+    if status != 200 or not isinstance(detail, dict):
+        return None
+    kind, url = detail.get("typeCandidature"), detail.get("adresseUrlCandidature")
+    kind = kind.strip().upper() if isinstance(kind, str) and kind.strip() else None
+    url = url.strip() if isinstance(url, str) and url.strip().lower().startswith(("http://", "https://")) else None
+    return {"type": kind, "url": url, "closed": False} if kind or url else None
 
 
 def _first(d: dict, *keys: str) -> Any:
@@ -177,6 +202,31 @@ class ApecSource(Source):
         except Exception as e:
             ctx.log.debug("apec skip result: %s", e)
             return None
+
+    # ---------- how to apply ----------
+    async def apply_targets(self, numbers: list[str], ctx: SourceContext) -> dict[str, dict[str, Any]]:
+        """`apply_target` of each posting number, asked to the offer service from inside one page of the site, a posting
+        at a time. Stops at the first refusal (the site's anti-robot wall): what was read so far is returned."""
+        out: dict[str, dict[str, Any]] = {}
+        if ctx.browser is None or not numbers:
+            return out
+        async with ctx.browser.page(ctx.profile_id, "apec") as page:
+            await safe_goto(ctx.browser, page, SEARCH_URL, wait_until="domcontentloaded", challenge_timeout_s=30)
+            for offset, num in enumerate(numbers):
+                if offset:
+                    await asyncio.sleep(APPLY_GAP_S)
+                res = await page.evaluate(_DETAIL_JS, str(num))
+                status = res.get("status") if isinstance(res, dict) else None
+                if status in (401, 403, 429):
+                    break
+                try:
+                    detail = json.loads(res.get("text") or "")
+                except (AttributeError, TypeError, ValueError):
+                    detail = None
+                target = apply_target(status, detail)
+                if target is not None:
+                    out[str(num)] = target
+        return out
 
     # ---------- details ----------
     async def fetch_details(self, posting: JobPosting, ctx: SourceContext) -> JobPosting:

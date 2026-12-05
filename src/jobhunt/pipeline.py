@@ -92,6 +92,8 @@ class RunResult:
     llm_stats: dict[str, Any] = field(default_factory=dict)
     linkedin_detail_calls: int = 0  # LinkedIn detail calls (paid provider) of this run
     linkedin_links: int = 0  # employer apply links recovered by them
+    apec_apply_checked: int = 0  # APEC postings asked how they take applications
+    apec_apply_links: int = 0  # outside apply links APEC gave for them
     origin_searched: int = 0  # jobs sent to the post-score web search (paid providers)
     origin_search_found: int = 0
     web_search: dict[str, int] = field(default_factory=dict)  # origin.SearchBudget.summary() of the run
@@ -581,6 +583,8 @@ async def run_search(
         db.save_scores(profile_id, jobs)
         if await _linkedin_second_pass(jobs, ctx, result):
             db.save_jobs(profile_id, jobs, consolidate_origins=True)
+        if await _apec_second_pass(jobs, ctx, result):
+            db.save_jobs(profile_id, jobs, consolidate_origins=True)
 
         # 6. WEB SEARCH for the origins still missing, only on jobs scored high enough to apply to (paid providers)
         from jobhunt.origin import SearchBudget
@@ -988,6 +992,76 @@ def _store_origin(job: MergedJob, p: JobPosting) -> None:
     job.extra["origin_fingerprint"] = origin_fingerprint(job)
     job.extra.pop("origin_tried", None)
     job.changed = True
+
+
+APEC_APPLY_MAX_PER_RUN = 150  # postings asked how they take applications, per run (about 1.2 s each)
+
+
+async def _apec_second_pass(jobs: list[MergedJob], ctx: SourceContext, result: RunResult) -> bool:
+    """Runs AFTER scoring, in a run whose APEC search went through: APEC's search results do not say where a posting
+    takes applications, its offer service does. The postings worth applying to (scored at or above the apply threshold,
+    no employer link, still open) that were never asked are asked once, best score first: `extra["apec_apply"]` keeps
+    the answer (URL_ONLY / EMAIL_ONLY / EMAIL_URL / closed). An outside address becomes the sighting's apply link (the
+    recruiter's own choice of destination, where APEC sends the candidate) and a small origin pass follows it; a
+    posting that takes applications on APEC's own form keeps `apply_method` "platform". Returns True when something
+    changed."""
+    settings = get_settings()
+    if getattr(ctx, "browser", None) is None or "apec" not in (result.sources_ok or []):
+        return False
+    floor = min(settings.apply_prepare_min_score, settings.apply_auto_min_score)
+    cand = []
+    for job in jobs:
+        if (job.score or 0) < floor or job.origin_url or job.status in ("rejected", "applied") or "apec_apply" in job.extra:
+            continue
+        sighting = next((s for s in job.sightings if s.source == "apec"), None)
+        if sighting is not None:
+            cand.append((job, sighting))
+    cand.sort(key=lambda entry: -(entry[0].score or 0))
+    cand = cand[:APEC_APPLY_MAX_PER_RUN]
+    if not cand:
+        return False
+    try:
+        from jobhunt.sources.apec import ApecSource  # noqa: PLC0415
+
+        targets = await ApecSource().apply_targets([str(s.source_id) for _, s in cand], ctx)
+    except Exception as e:  # noqa: BLE001
+        log.warning("apec apply targets failed: %s", e)
+        result.errors.append(f"Candidature APEC : {type(e).__name__}: {e}")
+        return False
+    got: list[tuple[MergedJob, str]] = []
+    checked = 0
+    for job, sighting in cand:
+        target = targets.get(str(sighting.source_id))
+        if target is None:
+            continue
+        checked += 1
+        job.changed = True
+        if target["closed"]:
+            job.extra["apec_apply"] = "closed"
+            if all(s.source == "apec" for s in job.sightings):
+                job.extra["closed_at_source"] = True
+            continue
+        job.extra["apec_apply"] = target["type"] or "unknown"
+        url = target["url"]
+        if url and is_http_url(url) and target["type"] != "EMAIL_ONLY":
+            if job.apply_url in (None, "", sighting.apply_url, sighting.url):
+                job.apply_url = url
+            sighting.apply_url = url
+            job.extra["apply_method"] = "external"
+            result.apec_apply_links += 1
+            got.append((job, url))
+    try:
+        if got:
+            mod = importlib.import_module("jobhunt.origin")
+            postings = [origin_posting(job).model_copy(update={"apply_url": url, "apply_method": "external"}) for job, url in got]
+            resolved = await mod.resolve_origins(postings, ctx, **_supported_kwargs(mod.resolve_origins, search=False))
+            for (job, _), posting in zip(got, resolved):
+                _store_origin(job, posting)
+    except Exception as e:  # noqa: BLE001
+        log.warning("apec follow-up origin resolution failed: %s", e)
+        result.errors.append(f"Origines APEC : {type(e).__name__}: {e}")
+    result.apec_apply_checked += checked
+    return checked > 0
 
 
 async def _linkedin_second_pass(jobs: list[MergedJob], ctx: SourceContext, result: RunResult) -> bool:
