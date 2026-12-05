@@ -54,6 +54,7 @@ SEARCH_EXCLUDES = " -site:linkedin.com -site:indeed.com -site:glassdoor.com"
 SEARCH_EMPTY_TTL = timedelta(days=3)
 PAID_CREDITS = {"serper": 1, "firecrawl": 2}  # credits one query costs (Serper: 1 per 10 results, Firecrawl: 2 per 10)
 CONCURRENCY = 4
+SEARCH_REDIRECTS_IN_FLIGHT = 4  # search results given as the search engine's own redirect link, read at the same time
 HIT_TTL = timedelta(days=30)
 MISS_TTL = timedelta(days=3)
 BOARD_MISS_TTL = timedelta(days=7)
@@ -1232,6 +1233,17 @@ class SearchHit:
     provider: str = ""
 
 
+def is_search_redirect(url: str | None) -> bool:
+    """A search result given as the search engine's own redirect link (https://www.google.com/goto?url=<opaque token>):
+    it names no page until the link is asked where it leads."""
+    try:
+        parsed = urlparse(url or "")
+    except ValueError:
+        return False
+    return ((parsed.hostname or "").lower() in ("google.com", "www.google.com") and parsed.path == "/goto"
+            and "url=" in parsed.query)
+
+
 class Pacer:
     """Min gap between two requests to the same host (we are a polite personal tool)."""
 
@@ -1653,6 +1665,8 @@ class Resolver:
         self.sem = asyncio.Semaphore(CONCURRENCY)
         self.ddg_lock = asyncio.Lock()
         self.ddg_blocked = False
+        self.redirect_sem = asyncio.Semaphore(SEARCH_REDIRECTS_IN_FLIGHT)
+        self.redirects_blocked = False
         self.fc_lock = asyncio.Lock()
         self.fc_last = 0.0
         self._domains: dict[str, asyncio.Future] = {}
@@ -2176,15 +2190,55 @@ class Resolver:
     async def _search_urls(self, query: str) -> list[str]:
         return [h.url for h in await self._search_hits(query)]
 
+    async def _unwrap_hits(self, hits: list[SearchHit]) -> tuple[list[SearchHit], bool]:
+        """(results, every link was read). The providers give most results below the first ones as the search engine's
+        own redirect link (`is_search_redirect`). Such a link is asked once where it leads (its Location, never followed
+        further) and the result then stands for that page like any other: job boards are recognised as such, an
+        employer's posting can be accepted from its address. A link that does not answer with a usable address names no
+        page and is dropped. Once the search engine refuses (429 / 403), the remaining links of the run are dropped
+        without being asked."""
+        async def target(hit: SearchHit) -> SearchHit | None:
+            if not is_search_redirect(hit.url):
+                return hit
+            if self.redirects_blocked:
+                return None
+            try:
+                async with self.redirect_sem:
+                    response = await self.client.get(hit.url, follow_redirects=False)
+            except (httpx.HTTPError, ValueError):
+                return None
+            if response.status_code in (403, 429):
+                self.redirects_blocked = True
+                log.info("search redirect links refused (HTTP %s): dropped for the rest of this run", response.status_code)
+                return None
+            location = response.headers.get("location") or ""
+            if not response.is_redirect or not _safe_origin_url(location) or is_search_redirect(location):
+                return None
+            return SearchHit(location, hit.title, hit.snippet, hit.provider)
+
+        if not any(is_search_redirect(hit.url) for hit in hits):
+            return hits, True
+        read = await asyncio.gather(*(target(hit) for hit in hits))
+        out: list[SearchHit] = []
+        seen: set[str] = set()
+        for hit in read:
+            if hit is not None and hit.url not in seen:
+                seen.add(hit.url)
+                out.append(hit)
+        tlog(f"    liens de redirection du moteur de recherche : {len(out)} page(s) sur {len(hits)} résultat(s)")
+        return out, None not in read
+
     async def _search_hits(self, query: str) -> list[SearchHit]:
         """Cached paid answer, else ONE paid provider (Serper, Firecrawl when Serper is absent or errors) within the
         posting's share and the run budget, else DuckDuckGo. An empty paid answer falls through to DuckDuckGo without
-        paying a second provider. The trace says which provider answered."""
+        paying a second provider. The trace says which provider answered. Results given as the search engine's redirect
+        link are replaced by the page they lead to (`_unwrap_hits`); the cache keeps the pages."""
         failures: list[str] = []
         answered = False
         cached = self.search_cache.get(query)
         if cached is not None:
             self.budget.cached += 1
+            cached, _ = await self._unwrap_hits(cached)  # an answer stored before its links could be read
             tlog(f"  recherche [cache] {query[:90]!r} -> {len(cached)} résultat(s)")
             if cached:
                 return cached
@@ -2214,7 +2268,10 @@ class Resolver:
             if left is not None:
                 left[0] -= 1
             self.budget.record(name, len(hits))
-            self.search_cache.put(query, name, hits)
+            received = hits
+            hits, complete = await self._unwrap_hits(hits)
+            # an answer whose links could not all be read is stored as received: a later run asks them again
+            self.search_cache.put(query, name, hits if complete else received)
             tlog(f"  recherche [{name}] {query[:90]!r} -> {len(hits)} résultat(s)")
             if hits:
                 return hits

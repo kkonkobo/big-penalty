@@ -298,3 +298,75 @@ async def test_search_pass_leaves_out_postings_no_source_shows_any_more(monkeypa
     await pipeline._search_origins([gone, shown], SourceContext(profile_id=1), pipeline.RunResult(run_id=1, profile_id=1),
                                    origin.SearchBudget(50))
     assert seen == ["Visible"] and "origin_searched_at" not in gone.extra
+
+
+GOTO = "https://www.google.com/goto?url=CAESopaqueToken{n}&gsessionid=abc"
+
+
+def redirecting(serper, targets, status=302):
+    """Mock transport: the search engine's redirect links answer with their Location; everything else goes to `serper`."""
+    asked = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "www.google.com" and request.url.path == "/goto":
+            asked.append(str(request.url))
+            target = targets.get(str(request.url))
+            return httpx.Response(status, headers={"location": target}) if target else httpx.Response(status if status != 302 else 404)
+        return serper(request)
+
+    handler.asked = asked
+    return handler
+
+
+async def test_results_given_as_search_engine_redirect_links_become_the_pages_they_lead_to():
+    board = "https://www.hellowork.com/fr-fr/emplois/1.html"
+    organic = [{"link": "https://orbitex-aerospace.example/", "title": "Orbitex", "snippet": ""},
+               {"link": GOTO.format(n=1), "title": "Stage ingénieur | Orbitex", "snippet": "Orbitex recrute"},
+               {"link": GOTO.format(n=2), "title": "Stage ingénieur - Hellowork", "snippet": ""},
+               {"link": GOTO.format(n=3), "title": "Lien mort", "snippet": ""},
+               {"link": GOTO.format(n=4), "title": "Doublon", "snippet": ""}]
+    serper = Serper(organic=organic)
+    handler = redirecting(serper, {GOTO.format(n=1): CAREERS, GOTO.format(n=2): board, GOTO.format(n=4): CAREERS})
+    r = resolver(handler)
+    try:
+        hits = await r._search_hits('"Orbitex" "Stage ingénieur"')
+        # the page behind each link, with the result's own title; a link that leads nowhere and a repeated page are dropped
+        assert [(h.url, h.title) for h in hits] == [("https://orbitex-aerospace.example/", "Orbitex"),
+                                                    (CAREERS, "Stage ingénieur | Orbitex"),
+                                                    (board, "Stage ingénieur - Hellowork")]
+        assert origin.is_aggregator(hits[2].url) and len(handler.asked) == 4
+    finally:
+        await r.aclose()
+
+
+async def test_cached_answers_keep_the_pages_or_the_links_still_to_read():
+    serper = Serper(organic=[{"link": GOTO.format(n=1), "title": "Stage ingénieur | Orbitex", "snippet": ""}])
+    handler = redirecting(serper, {GOTO.format(n=1): CAREERS})
+    r = resolver(handler)
+    try:
+        assert [h.url for h in await r._search_hits("q-pages")] == [CAREERS]
+        assert [h.url for h in await r._search_hits("q-pages")] == [CAREERS]
+        assert len(serper.calls) == 1 and len(handler.asked) == 1  # the cache holds the page: the link is not asked again
+    finally:
+        await r.aclose()
+
+    refused = redirecting(serper, {}, status=429)
+    r = resolver(refused)
+    try:
+        assert await r._search_hits("q-refused") == [] and r.redirects_blocked
+        assert await r._search_hits("q-refused-2") == [] and len(refused.asked) == 1  # refused once: not asked again this run
+    finally:
+        await r.aclose()
+    later = resolver(handler)  # a later run reads the links of the answer that was stored as received, without paying again
+    try:
+        paid = len(serper.calls)
+        assert [h.url for h in await later._search_hits("q-refused")] == [CAREERS] and len(serper.calls) == paid
+    finally:
+        await later.aclose()
+
+
+def test_only_the_search_engine_redirect_link_is_unwrapped():
+    assert origin.is_search_redirect("https://www.google.com/goto?url=CAESabc&gsessionid=x")
+    assert not origin.is_search_redirect("https://www.google.com/search?q=orbitex")
+    assert not origin.is_search_redirect("https://careers.google.com/goto?url=x")
+    assert not origin.is_search_redirect(CAREERS) and not origin.is_search_redirect(None)
