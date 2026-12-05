@@ -133,7 +133,12 @@ def is_aggregator(url: str | None) -> bool:
 # Job boards the owner recognised as application platforms: name -> (host, the address of one posting page there).
 _APPLY_PLATFORMS = {
     "apec": ("apec.fr", re.compile(r"https://www\.apec\.fr/candidat/recherche-emploi\.html/emploi/detail-offre/[0-9A-Za-z]+")),
+    "hellowork": ("hellowork.com", re.compile(r"https://www\.hellowork\.com/fr-fr/emplois/\d+\.html")),
 }
+# Boards whose application form stands on the posting page itself, for every posting (it either takes the application or
+# hands the candidate over to the recruiter's site): any of their postings may be applied to from its page. APEC is not
+# one of them: it says per posting where the application goes (`pipeline._apec_second_pass`).
+PAGE_FORM_PLATFORMS = ("hellowork",)
 
 
 def apply_platform(url: str | None) -> str | None:

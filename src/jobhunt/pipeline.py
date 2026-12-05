@@ -95,6 +95,7 @@ class RunResult:
     apec_apply_checked: int = 0  # APEC postings asked how they take applications
     apec_apply_links: int = 0  # outside apply links APEC gave for them
     apec_platform_links: int = 0  # postings applied to on APEC's own form that got their APEC page as their link
+    board_form_links: int = 0  # postings that got the page of a board whose form stands on it (Hellowork) as their link
     origin_searched: int = 0  # jobs sent to the post-score web search (paid providers)
     origin_search_found: int = 0
     web_search: dict[str, int] = field(default_factory=dict)  # origin.SearchBudget.summary() of the run
@@ -590,6 +591,8 @@ async def run_search(
             db.save_jobs(profile_id, jobs, consolidate_origins=True)
         if await _apec_second_pass(jobs, ctx, result):
             db.save_jobs(profile_id, jobs, consolidate_origins=True)
+        if _board_form_links(jobs, result):
+            db.save_jobs(profile_id, jobs, consolidate_origins=True)
 
         # 6. WEB SEARCH for the origins still missing, only on jobs scored high enough to apply to (paid providers)
         from jobhunt.origin import SearchBudget
@@ -1002,16 +1005,37 @@ def _store_origin(job: MergedJob, p: JobPosting) -> None:
 APEC_APPLY_MAX_PER_RUN = 150  # postings asked how they take applications, per run (about 1.2 s each)
 
 
-def _platform_origin(job: MergedJob, sighting: Any) -> bool:
-    """A posting that takes the application on the job board's own form, on a board the owner recognised as an application
-    platform (`origin.apply_platform`): its page there becomes the posting's link, the one the automatic pass opens.
-    False when the board is not switched on, the address is not one posting, or the job already has a link."""
+def _board_form_links(jobs: list[MergedJob], result: RunResult) -> bool:
+    """Runs AFTER scoring and after APEC was asked: a posting worth applying to that still has no employer link, and that
+    stands on a job board whose form is on the posting page itself (`origin.PAGE_FORM_PLATFORMS`, when switched on as an
+    application platform), gets that page as its link. The page is the board's own listing of the posting, or the
+    address another board gave as the place to apply (APEC often sends the candidate to the same posting on
+    Hellowork). The free resolution had its turn before; the paid web search is not spent on these postings."""
     from jobhunt import origin as origin_mod  # noqa: PLC0415
 
-    evidence = None if job.origin_url else origin_mod.platform_evidence(sighting.url)
+    settings = get_settings()
+    floor = min(settings.apply_prepare_min_score, settings.apply_auto_min_score)
+    placed = 0
+    for job in jobs:
+        if job.origin_url or (job.score or 0) < floor or job.status in ("rejected", "applied"):
+            continue
+        pages = [link.split("?")[0].split("#")[0] for s in job.sightings for link in (s.url, s.apply_url) if link]
+        page = next((p for p in pages if origin_mod.apply_platform(p) in origin_mod.PAGE_FORM_PLATFORMS), None)
+        placed += _platform_origin(job, page)
+    result.board_form_links += placed
+    return placed > 0
+
+
+def _platform_origin(job: MergedJob, url: str | None) -> bool:
+    """A posting that takes the application on the job board's own form, on a board the owner recognised as an application
+    platform (`origin.apply_platform`): its page there (`url`) becomes the posting's link, the one the automatic pass
+    opens. False when the board is not switched on, the address is not one posting, or the job already has a link."""
+    from jobhunt import origin as origin_mod  # noqa: PLC0415
+
+    evidence = None if job.origin_url or not url else origin_mod.platform_evidence(url)
     if evidence is None:
         return False
-    job.origin_url, job.origin_ats, job.origin_confidence = sighting.url, evidence["ats"], evidence["confidence"]
+    job.origin_url, job.origin_ats, job.origin_confidence = url, evidence["ats"], evidence["confidence"]
     job.extra["origin_resolution"] = evidence
     job.extra["origin_observation"] = origin_mod._observation(evidence)
     stamp = db.now().isoformat()
@@ -1037,7 +1061,7 @@ async def _apec_second_pass(jobs: list[MergedJob], ctx: SourceContext, result: R
         if (not job.origin_url and job.extra.get("apec_apply") in ("EMAIL_ONLY", "EMAIL_URL")
                 and job.status not in ("rejected", "applied")
                 and (sighting := next((s for s in job.sightings if s.source == "apec"), None)) is not None):
-            placed += _platform_origin(job, sighting)
+            placed += _platform_origin(job, sighting.url)
     result.apec_platform_links += placed
     if getattr(ctx, "browser", None) is None or "apec" not in (result.sources_ok or []):
         return placed > 0
@@ -1084,7 +1108,7 @@ async def _apec_second_pass(jobs: list[MergedJob], ctx: SourceContext, result: R
             result.apec_apply_links += 1
             got.append((job, url))
         elif target["type"] == "EMAIL_ONLY":
-            result.apec_platform_links += _platform_origin(job, sighting)
+            result.apec_platform_links += _platform_origin(job, sighting.url)
     try:
         if got:
             mod = importlib.import_module("jobhunt.origin")
@@ -1098,7 +1122,7 @@ async def _apec_second_pass(jobs: list[MergedJob], ctx: SourceContext, result: R
     for job, _ in got:  # "either": the outside address led to no employer link, the APEC form remains
         if job.extra.get("apec_apply") == "EMAIL_URL" and not job.origin_url:
             sighting = next(s for s in job.sightings if s.source == "apec")
-            result.apec_platform_links += _platform_origin(job, sighting)
+            result.apec_platform_links += _platform_origin(job, sighting.url)
     result.apec_apply_checked += checked
     return checked > 0 or placed > 0
 

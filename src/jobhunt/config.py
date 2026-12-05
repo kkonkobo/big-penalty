@@ -103,8 +103,11 @@ class Settings(BaseModel):
     # Owner (2026-12-04): job boards recognised as application platforms. A posting that takes the application on the
     # board's own form (APEC: `typeCandidature` EMAIL_ONLY / EMAIL_URL, see `pipeline._apec_second_pass`) gets its page on
     # the board as its link, and the automatic pass applies there with one account per profile, like on an employer's
-    # site. JOBHUNT_APPLY_PLATFORMS: comma-separated names (known: apec); empty = none, such postings stay without a link.
-    apply_platforms: tuple[str, ...] = ("apec",)
+    # site. Hellowork's form stands on every posting page (it takes the application, or hands the candidate over to the
+    # recruiter's site): a Hellowork posting without an employer link gets its Hellowork page as its link
+    # (`pipeline._board_form_links`). JOBHUNT_APPLY_PLATFORMS: comma-separated names (known: apec, hellowork); empty = none,
+    # such postings stay without a link.
+    apply_platforms: tuple[str, ...] = ("apec", "hellowork")
     # Owner (2026-12-04): applying again and again to the same company makes no sense, even for another role.
     # JOBHUNT_APPLY_COMPANY_CAP: applications the automatic pass sends to one employer (a group and its divisions count
     # together, see `jobhunt.employers`) within JOBHUNT_APPLY_COMPANY_WINDOW_DAYS rolling days. The pass also goes round by
@@ -221,7 +224,7 @@ def get_settings() -> Settings:
         apply_retry_stale_pauses=env("JOBHUNT_APPLY_RETRY_PAUSES", "0").strip().lower() in ("1", "true", "yes", "on"),
         apply_host_pause=env("JOBHUNT_APPLY_HOST_PAUSE", "0").strip().lower() in ("1", "true", "yes", "on"),
         apply_hold_similar_roles=env("JOBHUNT_APPLY_HOLD_SIMILAR_ROLES", "0").strip().lower() in ("1", "true", "yes", "on"),
-        apply_platforms=tuple(dict.fromkeys(name.strip().lower() for name in env("JOBHUNT_APPLY_PLATFORMS", "apec").split(",")
+        apply_platforms=tuple(dict.fromkeys(name.strip().lower() for name in env("JOBHUNT_APPLY_PLATFORMS", "apec,hellowork").split(",")
                                             if name.strip())),
         apply_company_cap=max(0, int(env("JOBHUNT_APPLY_COMPANY_CAP") or 3)),
         apply_company_window_days=max(1, int(env("JOBHUNT_APPLY_COMPANY_WINDOW_DAYS") or 30)),
